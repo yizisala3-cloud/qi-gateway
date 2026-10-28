@@ -60,6 +60,106 @@ occurrences.push({ ...occurrences[1], id: 2002, status: 'completed',
   round_key: 'preview-previous-reading', note: '上次阅读的备注，后续修改时保留。',
   actual_minutes: 20, actual_logged_seconds: 1200 });
 const creationKeys = new Map();
+const memoTags = ['工作', '生活', '读书', '灵感', '待整理'].map((name, index) => ({
+  id: index + 1, name, position: index,
+}));
+const memoLongContent = [
+  '这是一篇用于检查阅读详情、长文排版和 Markdown 样式的测试备忘录。',
+  '', '## 本轮想调整的地方', '',
+  '- 看板卡片的标题、摘要与标签之间保持舒适间距。',
+  '- 手机窄屏时，长标题和多个标签能够自然换行。',
+  '- 阅读长文时，标题、引用和表格仍然清晰。',
+  '', '> 先把想法记下来，再决定它属于哪一个标签。',
+  '', '## 组件对照', '',
+  '| 组件 | 需要观察的内容 |', '| --- | --- |',
+  '| 标题 | 长标题的换行与行高 |', '| 标签 | 多标签时的间距 |',
+  '| 正文 | 段落、列表和引用的节奏 |',
+  '', '## 代码片段', '', '    const greeting = "你好，备忘录";',
+  '    document.title = greeting;',
+  ...Array.from({ length: 10 }, (_, index) => [
+    '', `## 阅读片段 ${index + 1}`, '',
+    '今天把零散的想法重新整理了一遍。记录不需要一开始就完整，有时候只是一句话，过几天回来看，才会长成一个更清晰的计划。',
+    '', '试着给界面留一点呼吸的空间：内容多的时候有层次，内容少的时候也不显得空。常用的信息放在容易找到的地方，偶尔才看的细节留在阅读面板里。',
+  ]).flat(),
+  '', '**测试结束。** 这段长文只保存在本地预览数据中。',
+].join('\n');
+const memoEntries = [
+  { title: '前端改版随手记', kind: 'pinned', tag_ids: [1, 4],
+    content: '先让记录变得轻松，再慢慢整理。\n\n## 这次关注\n\n- 卡片间距与字体层级\n- 多标签和长标题\n- 阅读面板的正文排版' },
+  { title: '每次改完页面的检查清单', kind: 'pinned', tag_ids: [1],
+    content: '桌面和手机都看一遍，确认常用操作顺手。\n\n1. 看板与标签详情\n2. 搜索结果和空状态\n3. 长文、归档与回收站\n4. 深色与浅色主题' },
+  { title: '一个特别长的备忘录标题：想看看文字超过一行以后，卡片高度、摘要、标签和右侧区域会怎样排列',
+    tag_ids: [1], content: '这条专门观察长标题的显示效果。摘要也稍微长一点，让你能够一起检查文字换行、卡片高度以及左右内容的对齐情况。' },
+  { title: '长文排版试读：把零散想法慢慢整理好', tag_ids: [1, 3], content: memoLongContent },
+  { title: '一句话提醒', tag_ids: [1], content: '先完成，再打磨。' },
+  { title: '本周界面观察', tag_ids: [1, 4],
+    content: '试着把常用入口放近一点，把辅助说明写短一点。\n\n同一个板块超过五条时，去「查看全部」看看完整列表的效果。' },
+  { title: '周末采购清单', kind: 'pinned', tag_ids: [2],
+    content: '出门前看一眼，买完再慢慢补。\n\n- 牛奶、鸡蛋和燕麦\n- 番茄、蘑菇和生菜\n- 厨房纸与洗洁精\n\n**小提醒：** 带上购物袋。' },
+  { title: '想做的一顿晚饭', tag_ids: [2, 4],
+    content: '番茄蘑菇意面，加一份清爽的沙拉。\n\n先把酱汁小火煮浓，面条留一点面汤拌进去。饭后散步十分钟。' },
+  { title: '散步时看到的东西', tag_ids: [2],
+    content: '路边的树开始换颜色了。\n\n下次带相机，试着拍一组同一个路口在不同时间的光线。' },
+  { title: '读书摘记：给注意力留一点余地', kind: 'pinned', tag_ids: [3],
+    content: '把值得反复看的句子留下来，也写下自己的理解。\n\n> 一次只做一件事，给它足够的时间。\n\n**我的想法：** 不必把所有空隙都填满，休息也可以是计划的一部分。' },
+  { title: null, tag_ids: [3, 4],
+    content: '没有标题也能记下一段想法\n这一行作为摘要，观察无标题备忘录的展示。\n\n刚读完一段很喜欢的文字，先记住现在的感受，过几天再补上完整的读书笔记。' },
+  { title: '一些还没成形的小点子', tag_ids: [4],
+    content: '把备忘录做成一张可以随时展开的小书桌。\n\n- 用更轻的分隔线\n- 给长文留足阅读宽度\n- 标签多的时候也保持清爽' },
+  { title: '暂时还不知道放哪里', tag_ids: [],
+    content: '这条没有标签，用来查看「未分类」板块。\n\n有些内容先记下来就好，分类可以晚一点再说。' },
+  { title: null, tag_ids: [], content: '记得给窗边的植物浇水。' },
+  { title: '上周已经整理好的笔记', tag_ids: [1], status: 'archived',
+    content: '这篇已经归档，留着以后查阅。\n\n用于查看归档列表中的标题、摘要和时间。' },
+  { title: '读完的一本书', tag_ids: [3], status: 'archived',
+    content: '读书笔记已经整理完成，先放进归档。\n\n喜欢的章节：第三章和最后一章。' },
+  { title: '刚移入回收站的草稿', tag_ids: [4], status: 'deleted',
+    content: '这是一条删除一小时前的测试草稿，用来检查剩余保留时间。', deleted_minutes: -60 },
+  { title: '两天前删掉的临时清单', tag_ids: [2], status: 'deleted',
+    content: '这条测试记录接近保留期限，用来对比回收站中的时间提示。', deleted_minutes: -2880 },
+].map((row, index) => ({
+  id: 301 + index, kind: 'note', status: 'active', content_version: 1,
+  created_at: clock(-1440 - index * 180), updated_at: clock(-index * 35),
+  archived_at: row.status === 'archived' ? clock(-index * 60) : null,
+  deleted_at: row.status === 'deleted' ? clock(row.deleted_minutes) : null,
+  ...row,
+}));
+
+function memoItem(entry, { detail = false, query = '' } = {}) {
+  const lines = entry.content.split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  const truncate = value => value.length > 120 ? value.slice(0, 120) + '…' : value;
+  const matchIndex = entry.content.toLowerCase().indexOf(query);
+  const fragment = query && matchIndex >= 0
+    ? entry.content.slice(Math.max(0, matchIndex - 48), matchIndex + query.length + 48).replace(/\s+/g, ' ')
+    : lines[0] || '';
+  return {
+    id: entry.id, kind: entry.kind, status: entry.status, title: entry.title,
+    display_title: truncate(entry.title || lines[0] || ''),
+    body_excerpt: truncate(lines[entry.title ? 0 : 1] || ''),
+    tag_ids: entry.tag_ids, tags: memoTags.filter(tag => entry.tag_ids.includes(tag.id)),
+    created_at: entry.created_at, updated_at: entry.updated_at,
+    archived_at: entry.archived_at, deleted_at: entry.deleted_at,
+    ...(query ? { match_fragment: fragment } : {}),
+    ...(detail ? { content: entry.content, content_version: entry.content_version } : {}),
+  };
+}
+
+function memoBoard() {
+  const active = memoEntries.filter(entry => entry.status === 'active');
+  const sections = [...memoTags, null].map(tag => {
+    const members = active.filter(entry => tag ? entry.tag_ids.includes(tag.id) : !entry.tag_ids.length);
+    const pinned = members.filter(entry => entry.kind === 'pinned');
+    const notes = members.filter(entry => entry.kind === 'note')
+      .sort((left, right) => right.created_at.localeCompare(left.created_at) || right.id - left.id);
+    const items = [...pinned, ...notes].map(entry => memoItem(entry));
+    return {
+      tag, note_sort_mode: 'latest', items, preview: items.slice(0, 5),
+      pinned_order: pinned.map(entry => entry.id), note_order: notes.map(entry => entry.id),
+      pinned_count: pinned.length, note_count: notes.length,
+    };
+  }).filter(section => section.items.length);
+  return { sections };
+}
 
 async function payloadOf(request) {
   const chunks = [];
@@ -145,8 +245,32 @@ const server = http.createServer(async (request, response) => {
         refresh_boundary_time: '06:00', daily_refresh_enabled: true,
         auto_recompute_enabled: false, auto_recompute_wait_minutes: 5, pending_boundary: null,
       });
-      if (url.pathname === '/admin/api/memo/tags') return json(response, []);
-      if (url.pathname === '/admin/api/memo/board') return json(response, { sections: [] });
+      if (url.pathname === '/admin/api/memo/tags') return json(response, memoTags);
+      if (url.pathname === '/admin/api/memo/board') return json(response, memoBoard());
+      if (url.pathname === '/admin/api/memo/entries') {
+        const status = url.searchParams.get('status') || 'active';
+        const query = (url.searchParams.get('q') || '').trim().toLowerCase();
+        if (!['active', 'archived', 'deleted'].includes(status) || (query && status !== 'active')) {
+          return json(response, { error: '备忘录筛选条件不合法' }, 400);
+        }
+        const timeKey = status === 'archived' ? 'archived_at' : status === 'deleted' ? 'deleted_at' : 'updated_at';
+        const rows = memoEntries.filter(entry => entry.status === status
+          && (status !== 'deleted' || Date.parse(entry.deleted_at) > Date.now() - 72 * 3600000)
+          && (!query || `${entry.title || ''}\n${entry.content}`.toLowerCase().includes(query)));
+        rows.sort((left, right) => (query
+          ? Number((right.title || '').toLowerCase().includes(query)) - Number((left.title || '').toLowerCase().includes(query))
+          : 0) || right[query ? 'created_at' : timeKey].localeCompare(left[query ? 'created_at' : timeKey])
+          || right.id - left.id);
+        return json(response, rows.map(entry => memoItem(entry, { query })));
+      }
+      const memoMatch = url.pathname.match(/^\/admin\/api\/memo\/entries\/(\d+)$/);
+      if (memoMatch) {
+        const entry = memoEntries.find(row => row.id === Number(memoMatch[1]));
+        if (!entry || (entry.status === 'deleted' && Date.parse(entry.deleted_at) <= Date.now() - 72 * 3600000)) {
+          return json(response, { error: '测试备忘录不存在' }, 404);
+        }
+        return json(response, memoItem(entry, { detail: true }));
+      }
       return json(response, { error: '此预览没有对应的测试记录' }, 404);
     }
     return await baseHandler(request, response);

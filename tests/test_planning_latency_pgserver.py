@@ -101,10 +101,13 @@ class PlanningLatencyPostgresTests(unittest.TestCase):
         self.helper.occurrence(hollow, "2026-10-18", hollow=True)
         old_ids = self.helper.occurrence(1, "2026-10-17")
         old_ids += self.helper.occurrence(hollow, "2026-10-17", hollow=True)
+        already_closed = self.conn.execute("select count(*) from planning_occurrence where id=any(%s) and status='timeout'", (old_ids,)).fetchone()[0]
         result = planning.generate_due(NOW)
-        self.assertEqual(result["timed_out"], 3)
-        old = self.conn.execute("select status,display_cycle_date from planning_occurrence where id=any(%s)", (old_ids,)).fetchall()
-        self.assertTrue(all(status == "timeout" and day.isoformat() == "2026-10-18" for status, day in old))
+        # Insertion now atomically retires predecessors when a newer round
+        # already exists. Maintenance reports only its remaining closures.
+        self.assertEqual(result["timed_out"] + already_closed, 3)
+        old = self.conn.execute("select status,display_cycle_date,superseded_at from planning_occurrence where id=any(%s)", (old_ids,)).fetchall()
+        self.assertTrue(all(status == "timeout" and (superseded or day.isoformat() == "2026-10-18") for status, day, superseded in old))
         self.assertEqual(self.conn.execute("select count(*) from planning_occurrence where schedule_date='2026-10-18'").fetchone()[0], 3)
 
     def test_parallel_memo_reads_preserve_150_rows_unicode_order_and_no_duplicates(self):

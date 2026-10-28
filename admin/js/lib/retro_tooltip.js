@@ -1,5 +1,5 @@
 // Auxiliary paper hints. Required/locked/unavailable explanations belong in visible page text.
-import { registerFloatingSurface } from '../ui.js?v=20261025-console-latency-r1';
+import { registerFloatingSurface } from '../ui.js?v=20261027-note-latency-r3';
 
 const initializers = new WeakMap();
 let descriptionSequence = 0;

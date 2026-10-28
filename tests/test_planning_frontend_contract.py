@@ -417,8 +417,8 @@ class PlanningPageContractTests(unittest.TestCase):
         # 422/409 门控拒绝在字段附近中文呈现且保持可继续编辑
         for marker in (
             "title: '调整时段',",
-            "window_start_at: start ? new Date(start).toISOString() : null,",
-            "window_end_at: end ? new Date(end).toISOString() : null,",
+            "window_start_at: start ? fromShanghaiInput(start, originalStart) : null,",
+            "window_end_at: end ? fromShanghaiInput(end, originalEnd) : null,",
             "pf-adj-error",
             "这一轮已带时段约束：两端都清空会取消既有约束，后端会拒绝；请保留至少一端。",
             "把时段收窄到恰好容纳预计耗时，就会把这条待办钉在该时间",

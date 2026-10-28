@@ -1,14 +1,14 @@
 // pages/_memory_browser.js - shared library/requests browser with detail panel
-import { gw, query, queryPage, update, count, esc } from '../api.js?v=20261025-console-latency-r1';
+import { gw, query, queryPage, update, count, esc } from '../api.js?v=20261027-note-latency-r3';
 import {
   loading, empty, errorBlock, banner, tag, heatTag, impTag, pagerHtml,
   toast, modal, confirm, delegate, icon, fmtDate, createDetailPanel,
-} from '../ui.js?v=20261025-console-latency-r1';
-import { openMemoryForm } from './_memory_form.js?v=20261025-console-latency-r1';
-import { absorbImpactViews, absorbImpactSummary } from '../lib/absorb_display.js?v=20261025-console-latency-r1';
-import { createRecallHistoryView } from './_memory_recall.js?v=20261025-console-latency-r1';
+} from '../ui.js?v=20261027-note-latency-r3';
+import { openMemoryForm } from './_memory_form.js?v=20261027-note-latency-r3';
+import { absorbImpactViews, absorbImpactSummary } from '../lib/absorb_display.js?v=20261027-note-latency-r3';
+import { createRecallHistoryView } from './_memory_recall.js?v=20261027-note-latency-r3';
 
-export const ASSET_VERSION = '20261025-console-latency-r1';
+export const ASSET_VERSION = '20261027-note-latency-r3';
 
 const PAGE_SIZE = 20;
 const REQ_FETCH_LIMIT = 100;

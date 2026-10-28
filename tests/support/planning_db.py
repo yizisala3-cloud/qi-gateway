@@ -241,6 +241,10 @@ class CoreClient:
         return self._counters[table]
 
     def rpc(self, fn, params=None):
+        if fn == 'planning_start_occurrence_guarded':
+            from tests.support.planning_rpc import emulate_planning_start_occurrence_guarded
+            return SimpleNamespace(execute=lambda: SimpleNamespace(
+                data=emulate_planning_start_occurrence_guarded(self, dict(params or {}))))
         if fn == 'planning_creation_identity':
             data = {
                 'task': next((dict(row) for row in self.rows['planning_task'] if row.get('creation_request_key') == params['p_request_key']), None),
@@ -471,6 +475,9 @@ class IdentityRpcCall:
 
     def execute(self):
         rows = self.db.rows["planning_task"]
+        if self.fn == 'planning_start_occurrence_guarded':
+            from tests.support.planning_rpc import emulate_planning_start_occurrence_guarded
+            return SimpleNamespace(data=emulate_planning_start_occurrence_guarded(self.db, self.params))
         if self.fn == 'planning_save_order':
             return SimpleNamespace(data=emulate_planning_save_order(self.db, self.params))
         if self.fn == 'planning_save_order_with_schedule':

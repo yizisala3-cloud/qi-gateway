@@ -1,6 +1,6 @@
 // One server-owned provider library, reused by every purpose configuration entry.
-import { gw, esc } from '../api.js?v=20261025-console-latency-r1';
-import { modal, toast, icon, tag, loading, errorBlock } from '../ui.js?v=20261025-console-latency-r1';
+import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
+import { modal, toast, icon, tag, loading, errorBlock } from '../ui.js?v=20261027-note-latency-r3';
 
 const API = '/admin/api/model-config';
 let pendingSaves = 0, uncertainSave = false;

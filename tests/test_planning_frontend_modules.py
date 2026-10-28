@@ -78,6 +78,9 @@ class PlanningFrontendModulesTests(unittest.TestCase):
     def test_sort_guards_conflict_recovery_and_pointer_cleanup(self):
         self._run_group("B5-sort")
 
+    def test_visual_pinning_parking_and_hidden_order_members(self):
+        self._run_group("visual-order")
+
     def test_page_mount_remount_and_reminder_lifecycle(self):
         self._run_group("B6-lifecycle")
 

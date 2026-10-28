@@ -59,19 +59,22 @@ class GoalPostgresTests(unittest.TestCase):
                               'hollow_wait_minutes=10, hollow_end_minutes=5 where id=%s', (task_id,))
         return task_id
 
-    def occurrence(self, task_id, day='2026-10-16', hollow=False):
+    def occurrence(self, task_id, day='2026-10-16', hollow=False, observed_at=None):
         if not hollow:
-            return [self.conn.execute(chain.OCC_SQL.replace('2026-09-24', day), {'task_id': task_id}).fetchone()[0]]
+            sql = chain.OCC_SQL.replace('2026-09-24', day)
+            if observed_at is not None:
+                sql = sql.replace(f"'{day}T06:00:00+08:00'", '%(observed_at)s')
+            return [self.conn.execute(sql, {'task_id': task_id, 'observed_at': observed_at}).fetchone()[0]]
         with self.conn.transaction():
             values = []
             for phase in ('start', 'end'):
                 values.append(self.conn.execute('''insert into planning_occurrence (
                     task_id,for_date,round_key,schedule_date,display_cycle_date,display_reason,
                     phase,phase_group,status,sort_order,is_fixed,estimated_time_source,schedule_managed,
-                    is_limited,source,content_snapshot,display_content,time_mode_snapshot
+                    is_limited,source,content_snapshot,display_content,time_mode_snapshot,created_at,updated_at
                 ) values (%s,%s,%s,%s,%s,'initial',%s,md5(%s)::uuid,'pending',10,false,
-                    'unassigned',true,false,'schedule','阶段','阶段','duration') returning id''',
-                    (task_id, day, 'cycle:' + day, day, day, phase, f'{task_id}:cycle:{day}')).fetchone()[0])
+                    'unassigned',true,false,'schedule','阶段','阶段','duration',coalesce(%s,now()),coalesce(%s,now())) returning id''',
+                    (task_id, day, 'cycle:' + day, day, day, phase, f'{task_id}:cycle:{day}',observed_at,observed_at)).fetchone()[0])
         return values
 
     def status(self, occurrence_id, status, conn=None):
@@ -437,8 +440,8 @@ class GoalPostgresTests(unittest.TestCase):
                 upgrade.execute(text)
             task = upgrade.execute(chain.TASK_SQL).fetchone()[0]
             old = upgrade.execute(chain.OCC_SQL, {'task_id': task}).fetchone()[0]
-            pending = upgrade.execute(chain.OCC_SQL.replace('2026-09-24', '2026-09-25'), {'task_id': task}).fetchone()[0]
             self.status(old, 'completed', upgrade)
+            pending = upgrade.execute(chain.OCC_SQL.replace('2026-09-24', '2026-09-25'), {'task_id': task}).fetchone()[0]
             upgrade.execute((chain.MIGRATIONS_DIR / '20261016010000_planning_goals.sql').read_text(encoding='utf-8'))
             goal = self.command('create', payload={'content': '升级目标', 'target_value': '20.5', 'unit': '页', 'planned_count': 10}, conn=upgrade)
             self.command('link', goal['id'], {'task_id': task, 'expected_version': goal['version']}, conn=upgrade)

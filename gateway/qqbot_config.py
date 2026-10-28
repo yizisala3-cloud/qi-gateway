@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
@@ -97,8 +96,8 @@ class QQConfig:
         if not store or store == ":memory:":
             raise ValueError("QQBOT_STORE_PATH 必须是持久化文件")
         prompt_file = env.get("QQBOT_SYSTEM_PROMPT_FILE", "").strip()
-        if prompt_file and not Path(prompt_file).is_file():
-            raise ValueError("QQBOT_SYSTEM_PROMPT_FILE 不存在")
+        # Legacy value is accepted for configuration compatibility, but persona
+        # content is now managed exclusively in the QQBot persona admin card.
         return cls(enabled=True, token=token, account_id=account, owner_id=owner, assistant_id=assistant,
                    store_path=store, sticker_manifest=env.get("QQBOT_STICKER_MANIFEST", "").strip(),
                    system_prompt_file=prompt_file, proactive_enabled=proactive, timezone=tz,

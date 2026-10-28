@@ -9,6 +9,29 @@ from copy import deepcopy
 from gateway import planning
 
 
+def emulate_planning_start_occurrence_guarded(db, params):
+    """Only the state adapter; lock ordering/rollback are tested on real PG."""
+    from gateway.planning_common import ConcurrencyRejected
+    expected = params['p_expected_occurrence']
+    task = next((r for r in db.rows['planning_task'] if r['id'] == params['p_expected_task']['id']), None)
+    row = next((r for r in db.rows['planning_occurrence'] if r['id'] == expected['id']), None)
+    if task != params['p_expected_task'] or row != expected:
+        raise ConcurrencyRejected('concurrent_modified', '开始快照已变化', 409)
+    sibling = params.get('p_expected_sibling')
+    if sibling is not None:
+        current = next((r for r in db.rows['planning_occurrence'] if r['id'] == sibling['id']), None)
+        if current != sibling:
+            raise ConcurrencyRejected('concurrent_modified', '关联阶段已变化', 409)
+        emulate_planning_round_patch(db.rows['planning_occurrence'], {
+            'p_target_id':row['id'], 'p_sibling_id':sibling['id'],
+            'p_target_patch':params['p_patch'], 'p_sibling_patch':params['p_sibling_patch'],
+            'p_expected':None,
+        })
+    else:
+        row.update(deepcopy(params['p_patch']))
+    return deepcopy(row)
+
+
 def emulate_planning_save_order(db, params):
     """Behaviour adapter; SQL rollback and contention are tested on PostgreSQL."""
     ids = params['p_order']

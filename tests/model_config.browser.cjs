@@ -97,6 +97,29 @@ const headers = { Authorization: 'Bearer local-model-preview' };
     await dialog.waitFor({ state: 'hidden' });
     checks.push('editing a provider preserves existing hidden keys');
 
+    // A newly added key is usable immediately in this same page session.
+    await page.locator('[data-model-edit]').click();
+    dialog = page.getByRole('dialog');
+    await dialog.locator('[data-provider-add-key]').click();
+    await dialog.locator('[data-key-alias]').last().fill('刚添加的账号');
+    await dialog.locator('[data-key-secret]').last().fill('synthetic-browser-new-key');
+    await dialog.locator('[data-model-save]').click();
+    await dialog.waitFor({ state: 'hidden' });
+    const beforeKeySwitch = await (await context.request.get(base + '/admin/api/model-config', { headers })).json();
+    await page.locator('[data-model-view="purposes"]').click();
+    await page.locator('[data-model-purpose="qq"]').click();
+    dialog = page.getByRole('dialog');
+    await choose(dialog, 1, '刚添加的账号');
+    await dialog.locator('[data-model-save]').click();
+    await dialog.waitFor({ state: 'hidden' });
+    const afterKeySwitch = await (await context.request.get(base + '/admin/api/model-config', { headers })).json();
+    assert.equal(afterKeySwitch.purposes.find(p => p.id === 'qq').current.key_name, '刚添加的账号');
+    for (const p of beforeKeySwitch.purposes.filter(p => p.id !== 'qq')) {
+      assert.deepEqual(afterKeySwitch.purposes.find(next => next.id === p.id).selection, p.selection);
+    }
+    checks.push('add key then choose and save it without reloading; other purposes remain unchanged');
+    await page.locator('[data-model-view="providers"]').click();
+
     await page.locator('[data-model-edit]').click();
     dialog = page.getByRole('dialog');
     await dialog.locator('[data-provider-model]').first().waitFor();

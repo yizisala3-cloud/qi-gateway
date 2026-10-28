@@ -22,6 +22,7 @@ from starlette.staticfiles import StaticFiles
 
 from .config import cfg
 from .context import build_context
+from .channel_persona import channel_persona_routes
 from .memory_continuity import run_continuity_digest_if_due
 from .memory_extract import resolve_assistant_id
 from .memory_heat import run_heat_decay
@@ -67,6 +68,7 @@ from . import logging_events
 from . import log_settings
 from .qqbot import qqbot_routes
 from .qqbot_settings import QQSettings, qqbot_settings_routes
+from .qqbot_login import QQLogin, qqbot_login_routes
 from . import sky_settings
 from .sky_delivery import DeliveryError, validate_delivery, publish_delivery
 
@@ -351,8 +353,9 @@ async def chat_completions(request: Request, *, persist=True, model_purpose="cha
     # §36：run_in_executor 不复制 contextvars，显式携带请求日志上下文，
     # 使 build_context 内的 warn/error 能关联本次请求的 request_id。
     ctx = contextvars.copy_context()
+    context_args = (user_text, history_turns, "sky") if model_purpose == "sky" else (user_text, history_turns)
     full_context = await loop.run_in_executor(
-        bg_executor, ctx.run, build_context, user_text, history_turns
+        bg_executor, ctx.run, build_context, *context_args
     )
     todo_feedback = build_todo_feedback_guidance(user_text)
     if todo_feedback:
@@ -587,6 +590,7 @@ async def lifespan(app):
     global http_client
     app.state.qqbot = None
     app.state.qqbot_settings = None
+    app.state.qqbot_login = None
     # 管理页保存的采集开关先恢复；未配置默认关闭，读取失败也关闭。
     await asyncio.to_thread(log_settings.startup)
     log_settings_task = asyncio.create_task(log_settings.watch_settings())
@@ -600,6 +604,7 @@ async def lifespan(app):
     memo_task = track_task(memo_maintenance_loop())
     try:
         app.state.qqbot_settings = QQSettings(app,http_client)
+        app.state.qqbot_login = QQLogin(app.state.qqbot_settings)
         await app.state.qqbot_settings.startup()
         async with memory_mcp.session_manager.run():
             yield
@@ -610,6 +615,12 @@ async def lifespan(app):
         daily_task.cancel()
         planning_task.cancel()
         memo_task.cancel()
+        if app.state.qqbot_login is not None:
+            try:
+                await app.state.qqbot_login.close()
+            except Exception:
+                log.exception('QQ登录服务关闭时清理失败')
+            app.state.qqbot_login = None
         if app.state.qqbot_settings is not None:
             try:
                 await app.state.qqbot_settings.shutdown()
@@ -636,6 +647,7 @@ _routes = [
 _routes.extend(admin_api_routes)
 _routes.extend(admin_memory_routes)
 _routes.extend(context_admin_routes)
+_routes.extend(channel_persona_routes)
 _routes.extend(credential_api_routes)
 _routes.extend(model_config_routes)
 _routes.extend(eventide_admin_routes)
@@ -649,6 +661,7 @@ _routes.extend(planning_api_routes)
 _routes.extend(memo_api_routes)
 _routes.extend(qqbot_routes)
 _routes.extend(qqbot_settings_routes)
+_routes.extend(qqbot_login_routes)
 _routes.extend(sky_settings.sky_settings_routes)
 
 

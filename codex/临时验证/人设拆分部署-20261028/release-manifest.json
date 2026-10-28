@@ -1,0 +1,26 @@
+{
+  "base_image": "localhost:5000/qi-gateway:planning-note-latency-r3-20261027",
+  "base_image_id": "sha256:e291f1d8542ca03b263ba3c8cdc5ae01be870983f8af41cde5fcf5acb0534f61",
+  "image": "localhost:5000/qi-gateway:persona-collections-r1-20261028",
+  "server_path": "/data/qi-gateway-releases/persona-collections-r1-20261028",
+  "revision": "a02f939c37baa092fbe126ee21084a5375012ea8",
+  "frontend_version": "20261028-persona-fixes-r1",
+  "files": {
+    "gateway/channel_persona.py": "b0d48c4eddd59e1d1286d995d88c512133a2d8aacbf9b24e0f7063b4e4b84f3c",
+    "gateway/persona.py": "000c426c8121a3ba09d3b94cc5f5b3fe84289988aa89b023a5f607f76546c738",
+    "gateway/admin_api.py": "b76bc1dbff849c1a33236c22cd6c7acd5cb265862b83292ed8ae7651bd3d3fc8",
+    "admin/js/pages/persona.js": "b5d9859816b0e7cf6abf29cf6131bebb54422ea39044d085484e2ce481c1d9eb",
+    "admin/js/lib/persona_text.js": "a9566ffe6fb3d66c1888bc710699c1ea752a2827f8cb1c1dabe99f00e3f7a1ea",
+    "admin/js/app.js": "2a51eea6166a6d639324f603b5c3ed32a723012b10229b3d632b11fedbc9afa6",
+    "admin/index.html": "cbed1e4dfd30a33e7ed2c4204fbf6db162243d23b52554d6557f68066c331df7",
+    "supabase/migrations/20261028010000_split_channel_personas.sql": "5a9fc53ed0070458133b708a72a695483a56366102232d093ef75c45bc9f039f",
+    "supabase/migrations/20261028020000_channel_persona_collections.sql": "9d27cd3e78a926d843c0da0e109096aaf76db082b0afa9ad139a467a73a433ac",
+    "gateway/context.py": "f4ea9ca7c4eeeafae5c7f59e1404c24d51d94abcfedf9736c088b8e75825529e",
+    "gateway/main.py": "c433635d0d93f945a3a3eb608ccf51f89bd9667a72b02db86b1558b41393d0ea",
+    "gateway/qqbot_model.py": "a26924ab70657fc565089d62a0153a6f912048ef3663c4e5bf9c18bb11d948c8",
+    "gateway/qqbot_config.py": "fe8d6a3deafe617b052bd1c63b560af2a3532b8477c46668bb4ed66f525113f7",
+    "admin/css/style.css": "da63464add9456419d2799cf892ba9c5402e4a05ab8c17334f0f5535c6da4657",
+    "qqbot/README.md": "7c0950d8380931049658609a07ba41678af7ddf5ef029b3f742f502c1c8fb105",
+    "qqbot/config.env.example": "5f3ce75d3195e69926b23463730e1475fa949e6c827b9feb236a8b2c3cbe7234"
+  }
+}

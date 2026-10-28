@@ -80,6 +80,7 @@ def serialize_occurrence(occ: dict[str, Any], task: dict[str, Any], now: datetim
         "task_is_active": task["is_active"],
         "status": occ["status"],
         "is_parked": bool(occ.get("is_parked", False)),
+        "superseded_at": occ.get("superseded_at"),
         "est_start": occ.get("est_start"),
         "est_end": occ.get("est_end"),
         "nominal_start": occ.get("nominal_start"),

@@ -1051,6 +1051,11 @@ html[data-theme="night"] .tab.active { color: #f0ebd5; }
 }
 .card-meta { margin-top: 8px; font-size: 11.5px; color: var(--ink-muted); line-height: 1.7; word-break: break-word; }
 .card-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+.mem-card[data-persona-channel] .card-side .btn {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+}
 
 /* ---------- 键值行 ---------- */
 .kv {
@@ -2923,4 +2928,11 @@ body.memo-dragging .memo-handle { cursor: grabbing; }
   .goal-card { padding: 13px; }
   .goal-actions .btn { flex: 1 1 calc(50% - 8px); }
 }
+.qq-login-panel { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--gold-faint); min-width: 0; }
+.qq-login-note { margin: 6px 0; overflow-wrap: anywhere; }
+.qq-login-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.qq-login-qr { margin: 14px 0 8px; text-align: center; }
+.qq-login-qr img { display: block; width: min(232px, 100%); height: auto; aspect-ratio: 1;
+  margin: 0 auto; background: #fff; border: 1px solid var(--gold-faint); border-radius: 4px; }
+.qq-login-qr p { margin: 10px auto 0; max-width: 320px; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }

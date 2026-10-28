@@ -1,5 +1,6 @@
 // Planning display helpers: argument-only formatting and HTML; no DOM or network writes.
-import { tag, icon, esc } from '../ui.js?v=20261025-console-latency-r1';
+import { tag, icon, esc } from '../ui.js?v=20261027-note-latency-r3';
+import { PLANNING_TIME_ZONE } from './planning_time.js?v=20261027-note-latency-r3';
 
 export const TASK_TYPE_LABELS = {
   daily: '每日', interval: '间歇', weekly: '每周', monthly: '每月', once: '单次', idle: '闲时',
@@ -28,7 +29,9 @@ export function fmtClock(value) {
   if (!value) return '-';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '-';
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: PLANNING_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(date);
 }
 
 export function fmtRange(start, end) {
@@ -41,7 +44,8 @@ export function fmtDue(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    timeZone: PLANNING_TIME_ZONE,
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(date);
 }
 
@@ -72,6 +76,23 @@ export function typeSummaryTag(task) {
 // BUG-13：三分区空态改为一行式小空态（小图标 + 纯文字，高度受限）
 export function miniEmpty(msg) {
   return `<div class="plan-empty-mini">${icon('feather')}<span>${esc(msg)}</span></div>`;
+}
+
+// Browsing order is a projection. The board and persisted sort_order stay in
+// scheduling order, including while several occurrences execute together.
+export function progressDisplayOrder(items, reordering = false) {
+  return [...items].sort((left, right) => {
+    if (!reordering) {
+      const running = Number(right.status === 'in_progress') - Number(left.status === 'in_progress');
+      if (running) return running;
+      if (left.status === 'in_progress' && right.status === 'in_progress') {
+        const started = value => Number.isFinite(Date.parse(value)) ? Date.parse(value) : Infinity;
+        const difference = started(left.actual_start) - started(right.actual_start);
+        if (difference && !Number.isNaN(difference)) return difference;
+      }
+    }
+    return (left.sort_order || 0) - (right.sort_order || 0) || left.id - right.id;
+  });
 }
 
 export function itemMeta(occ) {

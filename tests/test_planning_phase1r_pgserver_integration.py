@@ -320,6 +320,9 @@ class _LocalDiscardClient:
         self.calls = []
 
     def rpc(self, name, params):
+        if name == "planning_start_occurrence_guarded":
+            from tests.support.planning_goal_sql import GoalSqlClient
+            return GoalSqlClient(self._conn).rpc(name, params)
         assert name == "planning_discard_task"
         self.calls.append(dict(params))
 
@@ -4051,10 +4054,10 @@ class PlanningInvariantsOnPostgresTests(unittest.TestCase):
                          planning._compute_actual_minutes(row))
 
     def test_discard_start_race_fills_late_started_row(self):
-        # 第三轮 #2（真实多连接交错）：删除在事实补齐阶段等待第一条执行中
-        # 行的行锁；等待期间另一中空阶段经真实 start_occurrence 开始并提交。
-        # 锁扫描必须覆盖全部开放行并在锁内复核最新版本（EPQ）——扫描后才
-        # 开始的行同样补齐结束事实；只锁扫描瞬间已执行中的行会漏掉它。
+        # 真实多连接交错：开始事务先持任务锁，删除读取旧快照后等待任务锁；
+        # 另一阶段经真实 start_occurrence 开始并提交，删除锁后复核最新事实，
+        # 必须补齐两条执行中的结束事实。兼容开始也遵守任务→实例锁序，
+        # 测试不能在外层先持实例锁再调用开始，否则会人为恢复已禁止的锁序。
         first_id, second_id = self._hollow_pair(
             round_key="cycle:2026-09-25", day="2026-09-25")
         self._query(
@@ -4070,7 +4073,10 @@ class PlanningInvariantsOnPostgresTests(unittest.TestCase):
         done = threading.Event()
         tls = SimpleNamespace(client=None, conn=None)
         try:
-            # 并发方：持有第一条执行中行的行锁，删除必须在此等待
+            # 与真实开始 RPC 一致：先任务、再实例；删除在任务锁处等待。
+            holder_conn.execute(
+                "select id from public.planning_task where id = %s for update",
+                (task_id,))
             holder_conn.execute(
                 "select id from public.planning_occurrence where id = %s for update",
                 (first_id,))
@@ -4102,7 +4108,7 @@ class PlanningInvariantsOnPostgresTests(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 else:
-                    self.fail("delete did not reach row-lock wait; errors=%r"
+                    self.fail("delete did not reach task-lock wait; errors=%r"
                               % (errors,))
                 # 等待期间：另一中空阶段经真实 start_occurrence 开始并提交
                 #（独立连接、未提交事实随后随 commit 原子可见）

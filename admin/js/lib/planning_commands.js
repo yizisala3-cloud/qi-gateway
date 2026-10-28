@@ -1,4 +1,4 @@
-import { gw } from '../api.js?v=20261025-console-latency-r1';
+import { gw } from '../api.js?v=20261027-note-latency-r3';
 
 // Keep an uncertain command's identity across dialogs and page remounts.
 const attempts = new Map();

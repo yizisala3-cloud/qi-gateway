@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QQConfigFrontendTests(unittest.TestCase):
-    def run_group(self, group):
+    def run_group(self, group, script='qqbot_config_mount.test.mjs'):
         node = shutil.which('node')
         if not node:
             self.skipTest('Node runtime unavailable')
@@ -18,7 +18,7 @@ class QQConfigFrontendTests(unittest.TestCase):
             target = Path(folder)
             shutil.copytree(ROOT / 'admin' / 'js', target / 'admin' / 'js')
             (target / 'package.json').write_text(json.dumps({'type':'module'}),encoding='utf-8')
-            result = subprocess.run([node,'--test-reporter=tap',str(ROOT/'tests/qqbot_config_mount.test.mjs'),str(target),group],
+            result = subprocess.run([node,'--test-reporter=tap',str(ROOT/'tests'/script),str(target),group],
                 capture_output=True,text=True,encoding='utf-8',timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
         self.assertIn('# fail 0',result.stdout)
@@ -47,3 +47,6 @@ class QQConfigFrontendTests(unittest.TestCase):
 
     def test_active_window_validation_persistence_and_late_responses(self):
         self.run_group('active-window')
+
+    def test_login_recovery_polling_expiry_and_late_responses(self):
+        self.run_group('login-recovery', 'qqbot_login.test.mjs')

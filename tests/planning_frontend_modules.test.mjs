@@ -433,7 +433,7 @@ const checks = {
     for (const file of [
       'pages/planning.js', 'lib/planning_display.js', 'lib/planning_task_form.js',
       'lib/planning_dialogs.js', 'lib/planning_sort.js', 'lib/planning_reminder.js', 'lib/planning_reads.js',
-      'lib/retro_time.js', 'lib/retro_select.js', 'lib/cycle_settings.js', 'lib/planning_sync.js',
+      'lib/retro_time.js', 'lib/retro_select.js', 'lib/cycle_settings.js', 'lib/planning_sync.js', 'lib/planning_time.js',
     ]) {
       const source = await readFile(join(workspace, 'admin/js', file), 'utf8');
       const imports = [...source.matchAll(/(?:import\s[^;]*?from\s*)['"]([^'"]+)['"]/g)];
@@ -739,6 +739,58 @@ const checks = {
     dialogs.askBackfill(7);
     await lastModal().querySelector('[data-ok]').onclick();
     assert.deepEqual(requests.at(-1).body, { actual_start: null, actual_end: null });
+  },
+
+  async 'visual-order'() {
+    const sync = await import(moduleUrl('lib/planning_sync.js'));
+    const progress = [
+      { id: 1, sort_order: 0, status: 'pending' },
+      { id: 2, sort_order: 1, status: 'in_progress', actual_start: '2026-10-26T09:00:00+08:00' },
+      { id: 3, sort_order: 2, status: 'in_progress', actual_start: '2026-10-26T08:00:00+08:00' },
+    ];
+    const snapshot = structuredClone(progress);
+    assert.deepEqual(display.progressDisplayOrder(progress).map(row => row.id), [3, 2, 1]);
+    assert.deepEqual(display.progressDisplayOrder(progress, true).map(row => row.id), [1, 2, 3]);
+    assert.deepEqual(progress, snapshot, 'browsing and reorder projections must not mutate scheduling data');
+    const parked = { id: 4, status: 'pending', sort_order: 4, is_parked: true };
+    const board = { date: '2026-10-26', progress, attention: [parked], done: [], recompute: { enabled: false } };
+    const parkedReceipt = sync.mergeOccurrenceReceipt(board, { ...progress[0], is_parked: true });
+    assert.deepEqual(parkedReceipt.progress.map(row => row.id), [2, 3]);
+    assert.ok(parkedReceipt.attention.some(row => row.id === 1));
+    const restored = sync.mergeOccurrenceReceipt(parkedReceipt, { ...progress[0], is_parked: false, status: 'in_progress' });
+    assert.ok(restored.progress.some(row => row.id === 1));
+    assert.ok(!restored.attention.some(row => row.id === 1));
+    const retired = sync.mergeOccurrenceReceipt({ ...board, superseded_ids: [1] }, { ...progress[0] });
+    assert.ok(!retired.progress.some(row => row.id === 1), 'late receipts must not resurrect superseded history');
+
+    const root = new Element();
+    const list = new Element();
+    list.lists.set('.plan-item', [2, 1, 3].map(id => Object.assign(new Element(), { dataset: { occ: String(id) } })));
+    let mode = false;
+    let saved;
+    const sort = sortModule.createPlanningSort({
+      getRoot: () => root, getProgressList: () => list, getBoard: () => board,
+      getActiveTab: () => 'today', getActiveSection: () => 'progress', selectSection() {},
+      getReorderMode: () => mode, setReorderMode: value => { mode = value; },
+      renderBoard() {}, loadToday: async () => true, onSaved: ids => { saved = ids; },
+    });
+    respond = async () => response({ recompute_enabled: false });
+    sort.enterReorder();
+    await sort.confirmReorder();
+    assert.deepEqual(requests.at(-1).body.order, [2, 1, 3, 4]);
+    assert.equal(requests.at(-1).body.expected_order.length, 4);
+    assert.deepEqual(saved, [2, 1, 3, 4]);
+    const merged = sync.mergeOrderReceipt(board, saved, { recompute_enabled: false }, board);
+    assert.deepEqual(merged.progress.map(row => row.id), [2, 1, 3]);
+    assert.equal(merged.attention[0].sort_order, 3);
+    const reminder = reminderModule.createPlanningReminder();
+    const alarms = [];
+    reminder.fireAlarm = (row, kind) => alarms.push([row.id, kind]);
+    reminder.checkAlarms({ progress: [], attention: [
+      { ...parked, alarm_start: true, est_start: '2026-10-26T08:00:00Z' },
+      { ...parked, id: 5, status: 'timeout', alarm_start: true, est_start: '2026-10-26T08:00:00Z' },
+    ] });
+    assert.deepEqual(alarms, [[4, 'start']], 'moving parked rows must preserve reminders and exclude retired rows');
   },
 
   async 'B5-sort'() {

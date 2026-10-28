@@ -55,9 +55,9 @@ _TABLES: dict[str, dict[str, Any]] = {
     },
     "persona": {
         "read": {"id", "name", "content", "is_active", "updated_at"},
-        "write": {"name", "content", "is_active", "updated_at"},
-        "insert": True,
-        "update": True,
+        "write": set(),
+        "insert": False,
+        "update": False,
         "delete": False,
         "default_order": "id",
     },

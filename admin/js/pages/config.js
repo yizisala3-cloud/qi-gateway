@@ -1,8 +1,9 @@
 // pages/config.js - 配置：真实状态展示 + 功能开关
-import { gw, esc } from '../api.js?v=20261025-console-latency-r1';
-import { loading, errorBlock, tag, toast, delegate, icon } from '../ui.js?v=20261025-console-latency-r1';
-import { openCycleSettings } from '../lib/cycle_settings.js?v=20261025-console-latency-r1';
-import { createRetroTimeField } from '../lib/retro_time.js?v=20261025-console-latency-r1';
+import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
+import { loading, errorBlock, tag, toast, delegate, icon } from '../ui.js?v=20261027-note-latency-r3';
+import { openCycleSettings } from '../lib/cycle_settings.js?v=20261027-note-latency-r3';
+import { createRetroTimeField } from '../lib/retro_time.js?v=20261027-note-latency-r3';
+import { createQQLogin } from '../lib/qqbot_login.js?v=20261027-note-latency-r3';
 
 // 规划数据库不可用时的示例数据（仅本地预览；保存会因库不可用自然报错）
 const DEMO_CYCLE = {
@@ -59,6 +60,8 @@ export default {
   credSessions: {},
 
   async mount(root, params = {}) {
+    this.qqLoginView?.dispose();
+    this.qqLoginView = null;
     this.root = root;
     this.apiSettings = null;
     this.modelConfigDirty = false;
@@ -139,6 +142,12 @@ export default {
         host.className = failure ? 'card' : '';
         host.style.display = failure ? '' : 'contents';
         host.innerHTML = failure ? errorBlock(`配置状态读取失败：${esc(failures.get(failure).message)}`) : cards[index];
+        if (index === 6) {
+          this.qqLoginView = createQQLogin(host.querySelector('[data-qq-login-panel]'), {
+            isCurrent: isCurrentMount, getSettings: () => this.qqSettings,
+          });
+          if (this.activeConfigTab === 'general') void this.qqLoginView.activate();
+        }
         // A section mounts exactly once. Later responses cannot erase edits,
         // switch state or an explicitly revealed credential in another section.
         host.querySelectorAll('.retro-time[data-retro-for]').forEach((field) => {
@@ -274,6 +283,7 @@ export default {
             <div class="card-head"><div class="card-title">${icon('message')}QQBot</div></div>
             <div class="model-config-entry"><a class="btn btn-secondary btn-sm" href="#/config?tab=api&purpose=qq">调整 QQ 模型配置</a></div>
             <div id="qqbot-settings-panel">${this.renderQQSettings()}</div>
+            <div class="qq-login-panel" data-qq-login-panel></div>
           </div>`,
 `<div class="card" id="sky-settings-card">
             <div class="card-head"><div class="card-title">${icon('message')}光遇接入</div></div>
@@ -314,6 +324,8 @@ export default {
   },
 
   unmount() {
+    this.qqLoginView?.dispose();
+    this.qqLoginView = null;
     this.apiSettings?.dispose();
     this.apiSettings = null;
     this.logMountToken = null;
@@ -341,12 +353,14 @@ export default {
     });
     root.querySelectorAll('[data-config-panel]').forEach(panel => { panel.hidden = panel.dataset.configPanel !== tab; });
     if (tab === 'general') {
+      void this.qqLoginView?.activate();
       this.apiSettings?.deactivate();
       if (this.modelConfigDirty) await this.refreshModelOverview();
       return;
     }
+    this.qqLoginView?.deactivate();
     try {
-      const { createModelSettings } = await import('../lib/model_settings.js?v=20261026-model-config-rows-r5');
+      const { createModelSettings } = await import('../lib/model_settings.js?v=20261027-note-latency-r3');
       if (this.qqMountToken !== token || this.root !== root || this.activeConfigTab !== 'api' || this.apiTabEpoch !== tabEpoch) return;
       if (!this.apiSettings) {
         const instance = createModelSettings(root.querySelector('[data-config-panel="api"]'), {
@@ -513,8 +527,6 @@ export default {
     const limitDisabled = !writable || !limitKnown;
     const windowKnown = known && this.validQQActiveWindow(s);
     const windowDisabled = !writable || !windowKnown;
-    const status = !known ? '状态未知' : s.error ? '切换未完成' : !enabled ? '已关闭'
-      : !s.running ? '未启动' : s.connected ? '已连接' : '等待QQ连接';
     const notes = !known ? ['读取失败，暂不可修改。'] : [s.error,
       !s.configured ? s.configuration_note : '',
       enabled && !s.proactive_configured ? s.proactive_note : '',
@@ -545,7 +557,6 @@ export default {
         <span class="muted text-sm">条</span>
         <button type="button" class="btn btn-secondary btn-sm" data-act="save-qqbot-daily-limit" ${limitDisabled ? 'disabled' : ''}>保存</button>
       </span></div>
-      <div class="kv"><span class="k">连接状态</span><span class="v"><span id="qqbot-runtime-tag" class="tag ${known && s.connected ? 'tag-green' : 'tag-muted'}">${status}</span></span></div>
       ${this.renderQQEvaluation()}
       <p class="muted text-sm" id="qqbot-settings-note" style="margin:6px 0 0" role="status">${this.savingQQSettings ? '正在保存…' : notes.map(esc).join(' ')}</p>
       <p class="muted text-sm" style="margin:6px 0 0" data-help-note="QQBot开关">默认关闭，保存后生效，重启后保留。总开关关闭时停止QQ收发并关闭主动消息；单独关闭主动消息仍可私聊。重新开启不会补发旧问候，也不会解除QQ里设置的暂停。</p>`;
@@ -636,6 +647,7 @@ export default {
       if (token === this.qqMountToken) {
         this.savingQQSettings = false;
         this.refreshQQSettings();
+        void this.qqLoginView?.reload();
       }
     }
   },

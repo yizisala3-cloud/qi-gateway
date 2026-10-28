@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from uuid import uuid4
+from functools import partial
 
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -30,11 +31,20 @@ class OptimizationPostgresTests(unittest.TestCase):
 
     def setUp(self):
         self.conn.execute("set timezone='Asia/Shanghai'")
+        if self._testMethodName.startswith('test_first_migration') or self._testMethodName == 'test_sql_editor_auto_rls_finishes_without_post_commit_temporary_table_error':
+            # These cases deliberately reconstruct the pre-10.20 schema and
+            # invalid legacy states. Later lifecycle triggers did not exist then.
+            for trigger in ('planning_supersede_inserted_rounds','planning_restore_parked_start'):
+                self.conn.execute(f'alter table planning_occurrence disable trigger {trigger}')
+                self.addCleanup(self.conn.execute, f'alter table planning_occurrence enable trigger {trigger}')
         self.conn.execute('truncate planning_goal,planning_goal_round_fact,planning_task,planning_occurrence,planning_detail_edit_request,planning_reorder_request,planning_task_completion_fact restart identity cascade')
         self.conn.execute('update planning_recompute_state set requested_at=null,request_token=null,reason=null')
         self.conn.execute("delete from app_settings where key in ('planning.auto_recompute_enabled','planning.refresh_boundary_state')")
         self.helper = goalbase.GoalPostgresTests()
         self.helper.conn = self.conn
+        # Future fixture rows exist ahead of their due date. Their insertion
+        # clock must remain NOW rather than pretending tomorrow already arrived.
+        self.helper.occurrence = partial(self.helper.occurrence, observed_at=NOW)
         self.client = GoalSqlClient(self.conn)
         self.helper.client = self.client
         for patch in (mock.patch.object(runtime, 'get_client', return_value=self.client),
@@ -54,6 +64,16 @@ class OptimizationPostgresTests(unittest.TestCase):
     def task(self):
         return self.conn.execute('select to_jsonb(t) from planning_task t where id=%s', (self.task_id,)).fetchone()[0]
 
+    def completed_history(self, day):
+        # Seed an already-completed historical fact in one statement. Inserting
+        # it as open after a successor exists would correctly expire it now.
+        row = self.row()
+        row.pop('id')
+        row.update(for_date=day,schedule_date=day,display_cycle_date=day,round_key='cycle:'+day,
+                   status='completed',closed_at=(NOW-timedelta(days=1)).isoformat(),
+                   handled_at=(NOW-timedelta(days=1)).isoformat(),is_parked=False)
+        return self.client.table('planning_occurrence').insert(row).execute().data[0]['id']
+
     def payload(self, changes=None, parked=None, oid=None):
         oid = oid or self.occ_id
         ctx = edit.get_context(self.task_id, oid, NOW)
@@ -64,8 +84,7 @@ class OptimizationPostgresTests(unittest.TestCase):
         return edit.command(self.task_id, payload, idempotency_key=key or str(uuid4()), now=NOW)
 
     def test_name_duration_current_future_history_and_real_schedule(self):
-        old = self.helper.occurrence(self.task_id, '2026-10-15')[0]
-        self.helper.status(old, 'completed')
+        old = self.completed_history('2026-10-15')
         before = self.row(old)
         self.conn.execute("update planning_occurrence set est_start='2026-10-16T08:00:00+08',"
                           "est_end='2026-10-16T08:30:00+08',estimated_time_source='automatic' where id=%s", (self.occ_id,))
@@ -258,7 +277,10 @@ class OptimizationPostgresTests(unittest.TestCase):
         self.assertTrue(future['is_parked'])
         self.assertEqual(schedule.compute_schedule([future], {self.task_id: self.task()}, tomorrow).placed, {})
         stale_parked = self.task()
-        result = self.save(self.payload(parked=False))
+        self.assertEqual(self.row()['status'], 'timeout')
+        self.assertIsNotNone(self.row()['superseded_at'])
+        # The latest round is the editable anchor once its predecessor retires.
+        result = self.save(self.payload(parked=False, oid=future['id']))
         self.assertFalse(result['task']['is_parked'])
         self.assertFalse(self.row(future['id'])['is_parked'])
         later = tomorrow + timedelta(days=1)
@@ -287,8 +309,7 @@ class OptimizationPostgresTests(unittest.TestCase):
                                           (self.task_id, later.date())).fetchall(), [(False,), (False,)])
 
     def test_parking_preserves_closed_history_and_failed_write_rolls_back_preference(self):
-        old = self.helper.occurrence(self.task_id, '2026-10-15')[0]
-        self.helper.status(old, 'completed')
+        old = self.completed_history('2026-10-15')
         history = self.row(old)
         before_task, before_row = self.task(), self.row()
         payload = self.payload(parked=True)

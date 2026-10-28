@@ -1,5 +1,5 @@
 // ui.js - shared retro UI components: icons, tags, modal, toast, detail panel
-export const ASSET_VERSION = '20261025-console-latency-r1';
+export const ASSET_VERSION = '20261027-note-latency-r3';
 
 /* ---------- SVG icons (stroke, no emoji; object entries = fill icons with own viewBox) ---------- */
 const ICON_PATHS = {
@@ -141,8 +141,15 @@ export function toast(msg, type = 'ok') {
 }
 
 /* ---------- modal ---------- */
-let overlayManager = null;
-let modalSequence = 0;
+// Cache-versioned module URLs may coexist in one page. Overlay ownership and
+// title IDs belong to the document, so every imported copy shares this state.
+const OVERLAY_STATE = Symbol.for('qi-dashboard.overlay-state.v1');
+function getOverlayState() {
+  if (!document[OVERLAY_STATE]) {
+    Object.defineProperty(document, OVERLAY_STATE, { value: { manager: null, sequence: 0 } });
+  }
+  return document[OVERLAY_STATE];
+}
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]';
 
 function canFocus(element) {
@@ -157,7 +164,8 @@ function focusableWithin(element) {
 
 // Lazy: formatter-only imports remain usable without a browser document.
 function getOverlayManager() {
-  if (overlayManager) return overlayManager;
+  const state = getOverlayState();
+  if (state.manager) return state.manager;
   const modals = [];
   const surfaces = [];
   const inertBefore = new Map();
@@ -292,7 +300,7 @@ function getOverlayManager() {
     }
     observer.observe(document.body, { childList: true, subtree: true });
   };
-  overlayManager = {
+  state.manager = {
     addModal(entry) {
       modals.push(entry);
       start();
@@ -335,7 +343,7 @@ function getOverlayManager() {
       return () => removeSurface(surface);
     },
   };
-  return overlayManager;
+  return state.manager;
 }
 
 /** Body portals participate in their anchor's modal; callers own closing/focus restoration. */
@@ -345,7 +353,7 @@ export function registerFloatingSurface({ element, anchor, onEscape }) {
 
 export function modal({ title, body, footer, wide = false, draggable = false, onMaskClose = null, onDismiss = null }) {
   const previousFocus = document.activeElement;
-  const titleId = `modal-title-${++modalSequence}`;
+  const titleId = `modal-title-${++getOverlayState().sequence}`;
   const mask = document.createElement('div');
   mask.className = 'modal-mask';
   mask.innerHTML = `

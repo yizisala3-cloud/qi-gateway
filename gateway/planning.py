@@ -270,14 +270,14 @@ def today_board(now: datetime | None = None) -> dict[str, Any]:
     merged: dict[int, dict[str, Any]] = {row["id"]: row for row in today_rows + timeout_rows}
     tasks = runtime._task_map(client, {row["task_id"] for row in merged.values()})
 
-    progress, done = [], []
+    progress, attention, done = [], [], []
     for row in today_rows:
         task = tasks.get(row["task_id"])
-        if not task:
+        if not task or row.get("superseded_at"):
             continue
         item = presentation.serialize_occurrence(row, task, now)
         if row["status"] in common.OPEN_STATUSES:
-            progress.append(item)
+            (attention if row.get("is_parked") else progress).append(item)
         elif row["status"] in common.CLOSED_STATUSES:
             done.append(item)
         elif row["status"] == "timeout" and generation.is_daily_cycle_death(row, task):
@@ -288,10 +288,9 @@ def today_board(now: datetime | None = None) -> dict[str, Any]:
     progress.sort(key=lambda item: (bool(item.get("is_parked")), item["sort_order"], item["id"]))
     done.sort(key=lambda item: (item.get("closed_at") or "", item["id"]), reverse=True)
 
-    attention = []
     for row in timeout_rows:
         task = tasks.get(row["task_id"])
-        if not task:
+        if not task or row.get("superseded_at"):
             continue
         # 清单 #32（2026-10-04 user 口裁决）：每日旧轮随新轮生成自动超时
         # 收场（周期死亡），只作为关闭历史出现在当前周期「已完成」与全部
@@ -319,6 +318,7 @@ def today_board(now: datetime | None = None) -> dict[str, Any]:
         "conflicts": conflicts,
         "progress": progress,
         "attention": attention,
+        "superseded_ids": [row["id"] for row in merged.values() if row.get("superseded_at")],
         "done": done,
     }
 

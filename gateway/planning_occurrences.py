@@ -365,6 +365,30 @@ def _shift_sibling_phase(
     return patch
 
 
+def _commit_started_occurrence(client, task, occ, patch, sibling, sibling_patch):
+    """Lock task -> occurrences before any parked-start row trigger can run."""
+    try:
+        committed = client.rpc("planning_start_occurrence_guarded", {
+            "p_expected_task": task, "p_expected_occurrence": occ, "p_patch": patch,
+            "p_expected_sibling": sibling, "p_sibling_patch": sibling_patch,
+        }).execute().data
+        if not isinstance(committed, dict) or committed.get("id") != occ["id"]:
+            raise common.PlanningError("database_unavailable", "未收到完整的开始结果，请刷新核实", 503)
+        return committed
+    except common.PlanningError:
+        raise
+    except Exception as exc:
+        if common._is_rpc_concurrency_rejection(exc):
+            raise common.ConcurrencyRejected("concurrent_modified",
+                "待办或执行事实已变化，开始操作未保存，请刷新后重试", 409) from exc
+        code = getattr(exc, "code", None) or getattr(exc, "sqlstate", None)
+        if code in {"PO400", "PO404", "PO409", "PO422"}:
+            message = getattr(exc, "message", None) or str(exc).split("CONTEXT:")[0].strip()
+            raise common.PlanningError("occurrence_" + code[2:], message, int(code[2:])) from exc
+        log.exception("planning 兼容开始事务失败: task=%s occurrence=%s", task["id"], occ["id"])
+        raise common.PlanningError("database_unavailable", "开始操作暂时无法完成，请稍后重试", 503) from exc
+
+
 def set_occurrence_status(occurrence_id: int, payload: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or runtime._now()
     if not isinstance(payload, dict):
@@ -583,7 +607,13 @@ def set_occurrence_status(occurrence_id: int, payload: Any, now: datetime | None
             "closed_occurrences": int(discard_result.get("closed") or 0),
         }
 
-    if sibling_row is not None:
+    started = None
+    if target == "in_progress":
+        # Both compatibility routes, including starts with time/fact edits,
+        # share a task-first transaction. A row trigger cannot acquire that
+        # lock safely after a bare UPDATE has already locked the occurrence.
+        started = _commit_started_occurrence(client, task, occ, row, sibling, sibling_row)
+    elif sibling_row is not None:
         # 最终修复（问题 2）：中空同轮两阶段（目标行状态流转 + 兄弟行时间
         # 联动 + 展示一致）经原子 RPC 一次提交；注入失败两行整体回滚。
         # RPC 锁内以宽松门（开放且无关闭事实）复核生命周期——延后自
@@ -631,7 +661,7 @@ def set_occurrence_status(occurrence_id: int, payload: Any, now: datetime | None
     # 这里对应关闭态流转（含重新安排与废弃）。
     if closing:
         recompute.request_recompute("status_change", now)
-    refreshed = (result.data[0] if sibling_row is None
+    refreshed = (started if started is not None else result.data[0] if sibling_row is None
                  else runtime._fetch_occurrence(client, occurrence_id) or {**occ, **row})
     return presentation.serialize_occurrence(refreshed, task, now)
 

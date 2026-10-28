@@ -1,53 +1,36 @@
-"""人设管理模块：从 Supabase persona 表读取当前活跃人设。"""
+"""默认渠道人设读取；查询失败时仅使用同源最后成功值。"""
 import logging
-import time
 from typing import Optional
 
-from .db import get_client, safe_query
+from .db import safe_query
+from .channel_persona import load_channel_persona
 
 log = logging.getLogger("gateway.persona")
 
-# 内存缓存（人设不常变，缓存 5 分钟）
+# 只在读取失败时使用最后一次成功读取的默认人设。
 _cache: Optional[str] = None
-_cache_ts: float = 0
-_CACHE_TTL = 300  # 秒
 
 
 @safe_query
 def _fetch_persona() -> Optional[str]:
-    """从 Supabase 拉取当前活跃人设。"""
-    client = get_client()
-    if not client:
-        return None
-    resp = (
-        client.table("persona")
-        .select("content")
-        .eq("is_active", True)
-        .order("updated_at", desc=True)
-        .limit(1)
-        .execute()
-    )
-    if resp.data:
-        return resp.data[0]["content"]
-    return None
+    """读取默认渠道的唯一启用项，不再叠加旧来源。"""
+    return load_channel_persona("default")
 
 
 def load_persona() -> str:
-    """读取人设 prompt，带内存缓存。
+    """每轮读取默认人设，数据源失败时使用同一人设的最后成功值。
 
     Returns:
         人设文本；如果读取失败返回空字符串（不阻断流程）。
     """
-    global _cache, _cache_ts
+    global _cache
 
-    now = time.time()
-    if _cache is not None and (now - _cache_ts) < _CACHE_TTL:
-        return _cache
-
+    # Revalidate on every generation so an admin edit is visible immediately,
+    # including when the next request is served by another worker. The cache
+    # remains a same-persona fallback only when the source is unavailable.
     content = _fetch_persona()
-    if content:
+    if content is not None:
         _cache = content
-        _cache_ts = now
         log.debug("人设已加载（%d 字符）", len(content))
         return content
 

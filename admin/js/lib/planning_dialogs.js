@@ -1,10 +1,11 @@
 // Instance dialogs: form-local inputs and timeout retry identity stay in their closures.
-import { gw } from '../api.js?v=20261025-console-latency-r1';
-import { modal, toast, errorBlock, esc, icon } from '../ui.js?v=20261025-console-latency-r1';
-import { createRetroTimeField } from './retro_time.js?v=20261025-console-latency-r1';
-import { createPlanningActions } from './planning_actions.js?v=20261025-console-latency-r1';
+import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { modal, toast, errorBlock, esc, icon } from '../ui.js?v=20261027-note-latency-r3';
+import { createRetroTimeField } from './retro_time.js?v=20261027-note-latency-r3';
+import { createPlanningActions } from './planning_actions.js?v=20261027-note-latency-r3';
+import { toShanghaiInput, fromShanghaiInput } from './planning_time.js?v=20261027-note-latency-r3';
 
-import { sendOccurrenceCommand, pendingOccurrenceCommand } from './planning_commands.js?v=20261025-console-latency-r1';
+import { sendOccurrenceCommand, pendingOccurrenceCommand } from './planning_commands.js?v=20261027-note-latency-r3';
 
 function initDialogTimes(root) {
   root.querySelectorAll('.retro-time[data-retro-for]').forEach(host => {
@@ -12,9 +13,7 @@ function initDialogTimes(root) {
       id: host.dataset.retroFor,
       value: host.dataset.retroValue || '',
       disabled: host.dataset.retroDisabled === 'true',
-      // These six inputs previously used browser-local toLocal/new Date. Keep
-      // that contract, while memory and wall-clock planning fields stay Shanghai.
-      clock: 'local',
+      clock: 'shanghai',
     });
     const error = root.querySelector('#pf-adj-error');
     if (error) {
@@ -162,7 +161,7 @@ export function createPlanningDialogs({
           await gw(`/admin/api/planning/occurrences/${id}/reschedule-timeout`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-            body: JSON.stringify({ est_start: new Date(value).toISOString() }),
+            body: JSON.stringify({ est_start: fromShanghaiInput(value) }),
           });
           onChanged();
           close();
@@ -191,7 +190,7 @@ export function createPlanningDialogs({
           await gw(`/admin/api/planning/occurrences/${id}/status`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: targetStatus, est_start: new Date(value).toISOString() }),
+            body: JSON.stringify({ status: targetStatus, est_start: fromShanghaiInput(value) }),
           });
           onChanged();
           close();
@@ -210,13 +209,8 @@ export function createPlanningDialogs({
       const occ = findOccurrence(id)
         || getOccurrences().find((o) => o.id === id)
         || {};
-      const toLocal = (iso) => {
-        if (!iso) return '';
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return '';
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      };
+      const originalStart = occ.window_start_at;
+      const originalEnd = occ.window_end_at;
       const hasWindow = !!(occ.window_start_at || occ.window_end_at);
       // §28.3（2026-10-01）：无日期单次常驻显示、不设时间窗口——当前实例
       // 编辑不能为它新增窗口端（后端权威拒绝，这里同步禁用输入并说明）。
@@ -226,8 +220,8 @@ export function createPlanningDialogs({
         title: '调整时段',
         body: `
           <p class="muted text-sm" data-help-note="可安排时段">调整当前这一轮的可安排时段（最早开始 / 最晚完成，两端可独立留空）。把时段收窄到恰好容纳预计耗时，就会把这条待办钉在该时间，不再被自动重算移动。</p>
-          <div class="field"><label>最早开始（可选）</label><div class="retro-time" data-retro-for="planning-adj-window-start" data-retro-value="${esc(toLocal(occ.window_start_at))}" data-retro-disabled="${residentOnce}"></div></div>
-          <div class="field"><label>最晚完成（可选，越过即超时）</label><div class="retro-time" data-retro-for="planning-adj-window-end" data-retro-value="${esc(toLocal(occ.window_end_at))}" data-retro-disabled="${residentOnce}"></div></div>
+          <div class="field"><label>最早开始（可选）</label><div class="retro-time" data-retro-for="planning-adj-window-start" data-retro-value="${esc(toShanghaiInput(occ.window_start_at))}" data-retro-disabled="${residentOnce}"></div></div>
+          <div class="field"><label>最晚完成（可选，越过即超时）</label><div class="retro-time" data-retro-for="planning-adj-window-end" data-retro-value="${esc(toShanghaiInput(occ.window_end_at))}" data-retro-disabled="${residentOnce}"></div></div>
           ${residentOnce ? '<p class="muted text-sm" id="planning-resident-window-note">未指定日期的单次待办常驻显示、不设可安排时段：不能为它的当前实例新增时间窗口。</p>' : ''}
           ${hasWindow ? '<p class="muted text-sm">这一轮已带时段约束：两端都清空会取消既有约束，后端会拒绝；请保留至少一端。</p>' : ''}
           <div id="pf-adj-error" role="alert" hidden></div>`,
@@ -244,8 +238,8 @@ export function createPlanningDialogs({
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              window_start_at: start ? new Date(start).toISOString() : null,
-              window_end_at: end ? new Date(end).toISOString() : null,
+              window_start_at: start ? fromShanghaiInput(start, originalStart) : null,
+              window_end_at: end ? fromShanghaiInput(end, originalEnd) : null,
             }),
           });
           onChanged();
@@ -268,15 +262,12 @@ export function createPlanningDialogs({
 
     askEstimateTime(id) {
       const occ = findOccurrence(id) || getOccurrences().find(row => row.id === id) || {};
-      const toLocal = iso => {
-        if (!iso) return '';
-        const d = new Date(iso), pad = n => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      };
+      const originalStart = occ.est_start;
+      const originalEnd = occ.est_end;
       const { root, close } = modal({
         title: '修改预估时间',
-        body: `<div class="field"><label>预估开始</label><div class="retro-time" data-retro-for="planning-estimate-start" data-retro-value="${esc(toLocal(occ.est_start))}"></div></div>
-          <div class="field"><label>预估结束（可选）</label><div class="retro-time" data-retro-for="planning-estimate-end" data-retro-value="${esc(toLocal(occ.est_end))}"></div></div>
+        body: `<div class="field"><label>预估开始</label><div class="retro-time" data-retro-for="planning-estimate-start" data-retro-value="${esc(toShanghaiInput(occ.est_start))}"></div></div>
+          <div class="field"><label>预估结束（可选）</label><div class="retro-time" data-retro-for="planning-estimate-end" data-retro-value="${esc(toShanghaiInput(occ.est_end))}"></div></div>
           <p class="field-hint">只修改本次预估安排。结束留空时按预估耗时计算；保存后作为人工固定时间，不改变未来待办的时段。</p>
           <p class="field-hint" data-time-feedback role="status"></p>`,
         footer: '<button class="btn btn-secondary" data-cancel>取消</button><button class="btn btn-primary" data-ok>保存</button>',
@@ -293,7 +284,7 @@ export function createPlanningDialogs({
         try {
           await gw(`/admin/api/planning/occurrences/${id}`, { method: 'PATCH',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-              est_start: new Date(start).toISOString(), ...(end ? { est_end: new Date(end).toISOString() } : {}),
+              est_start: fromShanghaiInput(start, originalStart), ...(end ? { est_end: fromShanghaiInput(end, originalEnd) } : {}),
             }) });
         } catch (error) {
           save.disabled = false;
@@ -311,18 +302,13 @@ export function createPlanningDialogs({
 
     askBackfill(id) {
       const occ = findOccurrence(id) || {};
-      const toLocal = (iso) => {
-        if (!iso) return '';
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return '';
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      };
+      const originalStart = occ.actual_start;
+      const originalEnd = occ.actual_end;
       const { root, close } = modal({
         title: '补填实际时间',
         body: `
-          <div class="field"><label>实际开始</label><div class="retro-time" data-retro-for="planning-backfill-start" data-retro-value="${esc(toLocal(occ.actual_start))}"></div></div>
-          <div class="field"><label>实际结束</label><div class="retro-time" data-retro-for="planning-backfill-end" data-retro-value="${esc(toLocal(occ.actual_end))}"></div></div>
+          <div class="field"><label>实际开始</label><div class="retro-time" data-retro-for="planning-backfill-start" data-retro-value="${esc(toShanghaiInput(occ.actual_start))}"></div></div>
+          <div class="field"><label>实际结束</label><div class="retro-time" data-retro-for="planning-backfill-end" data-retro-value="${esc(toShanghaiInput(occ.actual_end))}"></div></div>
           <p class="muted text-sm" data-help-note="实际时间">留空即清除该时间；同时有起止时自动计算实际耗时，预估耗时独立保留。</p>`,
         footer: `<button class="btn btn-secondary" data-cancel>取消</button>
                  <button class="btn btn-primary" data-ok>保存</button>`,
@@ -336,8 +322,8 @@ export function createPlanningDialogs({
         const end = root.querySelector('#planning-backfill-end').value;
         // 始终提交两个字段：留空 → null 即清除（BUG-6），actual_minutes 随之清空
         const body = {
-          actual_start: start ? new Date(start).toISOString() : null,
-          actual_end: end ? new Date(end).toISOString() : null,
+          actual_start: start ? fromShanghaiInput(start, originalStart) : null,
+          actual_end: end ? fromShanghaiInput(end, originalEnd) : null,
         };
         try {
           await gw(`/admin/api/planning/occurrences/${id}`, {

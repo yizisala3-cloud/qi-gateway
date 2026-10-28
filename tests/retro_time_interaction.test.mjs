@@ -15,6 +15,7 @@ const { createPlanningDialogs } = await load('lib/planning_dialogs.js');
 const { openTaskForm } = await load('lib/planning_task_form.js');
 const { createRetroSelectField } = await load('lib/retro_select.js');
 const { openCycleSettings } = await load('lib/cycle_settings.js');
+const { fmtClock, fmtDue, fmtRange } = await load('lib/planning_display.js');
 
 const actualNow = Date.now;
 Date.now = () => Date.parse('2026-10-12T18:34:56Z');
@@ -236,7 +237,12 @@ const observed = mount({ id: 'observed', value: '2026-10-13T02:34' });
 observed.button.click(); await flush(); observed.input.disabled = true; await flush();
 assert.equal(picker(), null); assert.equal(observed.button.disabled, true);
 
-const occurrence = { id: 'one', task_id: 'task', window_start_at: '2026-10-12T18:00:00Z', window_end_at: '2026-10-12T19:00:00Z', actual_start: '2026-10-12T17:00:00Z', actual_end: '2026-10-12T17:30:00Z' };
+const occurrence = { id: 'one', task_id: 'task', window_start_at: '2026-10-12T18:00:00Z', window_end_at: '2026-10-12T19:00:00Z', est_start: '2026-10-12T18:00:00Z', est_end: '2026-10-12T19:00:00Z', actual_start: '2026-10-12T17:00:00Z', actual_end: '2026-10-12T17:30:00Z' };
+const originalOccurrence = structuredClone(occurrence);
+assert.equal(fmtClock(occurrence.est_start), '02:00', 'list/detail/reminder clock is Shanghai across device timezones');
+assert.equal(fmtClock('2026-10-12T16:00:00Z'), '00:00', 'Shanghai midnight remains 00:00');
+assert.equal(fmtDue(occurrence.est_start), '10/13 02:00', 'Shanghai calendar date crosses UTC midnight');
+assert.equal(fmtRange(occurrence.est_start, occurrence.est_end), '02:00 ～ 03:00');
 let tasks = [{ id: 'task', task_type: 'daily' }];
 const dialogs = createPlanningDialogs({ findOccurrence: () => occurrence, getOccurrences: () => [occurrence], getTasks: () => tasks, openTaskForm() {}, loadToday: async () => {}, loadTasks: async () => {}, loadOccurrences: async () => {} });
 const activeModal = () => document.body.children.findLast(node => node.className === 'modal-mask').querySelector('.modal');
@@ -246,20 +252,53 @@ const testedIds = new Set();
 for (const [open, ids] of [
   [() => dialogs.askRescheduleTimeout('one'), ['planning-reschedule-time']],
   [() => dialogs.askNewTime('one', 'deferred', '延后'), ['planning-new-time']],
+  [() => dialogs.askNewTime('one', 'pending', '重新安排'), ['planning-new-time']],
   [() => dialogs.askEditTime('one'), ['planning-adj-window-start', 'planning-adj-window-end']],
+  [() => dialogs.askEstimateTime('one'), ['planning-estimate-start', 'planning-estimate-end']],
   [() => dialogs.askBackfill('one'), ['planning-backfill-start', 'planning-backfill-end']],
 ]) {
   open(); await flush(); const root = activeModal();
   assert.deepEqual(fieldsFor(root).map(input => input.id), ids);
-  for (const id of ids) { testedIds.add(id); root.querySelector(`#${id}`).parentElement.querySelector('button').click(); assert.ok(picker()); key('Escape'); }
+  for (const id of ids) {
+    testedIds.add(id);
+    const input = root.querySelector(`#${id}`);
+    input.parentElement.querySelector('button').click(); assert.ok(picker());
+    click('[data-act="now"]'); click('[data-act="ok"]');
+    assert.equal(input.value, '2026-10-13T02:34', `${id}: now uses Shanghai`);
+  }
   cancel(); await flush();
 }
-assert.equal(testedIds.size, 6);
+assert.equal(testedIds.size, 8);
 dialogs.askEditTime('one'); await flush();
 let root = activeModal();
-assert.equal(new Date(root.querySelector('#planning-adj-window-start').value).toISOString(), occurrence.window_start_at.replace('Z', '.000Z'));
+assert.equal(root.querySelector('#planning-adj-window-start').value, '2026-10-13T02:00', 'existing instant is echoed in Shanghai');
 await root.querySelector('[data-ok]').onclick();
-assert.deepEqual(requests.at(-1).body, { window_start_at: '2026-10-12T18:00:00.000Z', window_end_at: '2026-10-12T19:00:00.000Z' });
+assert.deepEqual(requests.at(-1).body, { window_start_at: occurrence.window_start_at, window_end_at: occurrence.window_end_at });
+for (const status of ['deferred', 'pending']) {
+  dialogs.askNewTime('one', status, '安排时间'); await flush(); root = activeModal();
+  root.querySelector('#planning-new-time')._applyRetroValue('2026-10-13T00:15', true);
+  await root.querySelector('[data-ok]').onclick();
+  assert.deepEqual(requests.at(-1).body, { status, est_start: '2026-10-12T16:15:00.000Z' });
+}
+await dialogs.askRescheduleTimeout('one'); await flush(); root = activeModal();
+root.querySelector('#planning-reschedule-time')._applyRetroValue('2026-10-13T00:15', true);
+await root.querySelector('[data-ok]').onclick();
+assert.deepEqual(requests.at(-1).body, { est_start: '2026-10-12T16:15:00.000Z' });
+dialogs.askEstimateTime('one'); await flush(); root = activeModal();
+assert.equal(root.querySelector('#planning-estimate-start').value, '2026-10-13T02:00');
+assert.equal(root.querySelector('#planning-estimate-end').value, '2026-10-13T03:00');
+await root.querySelector('[data-ok]').onclick();
+assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start, est_end: occurrence.est_end });
+dialogs.askEstimateTime('one'); await flush(); root = activeModal();
+root.querySelector('#planning-estimate-end')._applyRetroValue('', true);
+await root.querySelector('[data-ok]').onclick();
+assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start }, 'blank estimated end keeps server duration calculation');
+dialogs.askBackfill('one'); await flush(); root = activeModal();
+assert.equal(root.querySelector('#planning-backfill-start').value, '2026-10-13T01:00');
+assert.equal(root.querySelector('#planning-backfill-end').value, '2026-10-13T01:30');
+await root.querySelector('[data-ok]').onclick();
+assert.deepEqual(requests.at(-1).body, { actual_start: occurrence.actual_start, actual_end: occurrence.actual_end }, 'resaving historical times preserves their instants');
+assert.deepEqual(occurrence, originalOccurrence, 'formatting and editing never mutate stored snapshots');
 dialogs.askBackfill('one'); await flush(); root = activeModal();
 fieldsFor(root).forEach(input => input._applyRetroValue('', true));
 await root.querySelector('[data-ok]').onclick();
@@ -311,8 +350,10 @@ assert.equal(card.querySelector('button').getAttribute('aria-label'), '每日刷
 const configSource = await readFile(join(workspace, 'admin/js/pages/config.js'), 'utf8');
 assert.match(configSource, /aria-label="每日刷新时间（北京时间）" data-retro-for="cfg-cycle-boundary"/);
 
-responsePayload = { refresh_boundary_time: '06:00', daily_refresh_enabled: true, auto_recompute_enabled: true, auto_recompute_wait_minutes: 5 };
+responsePayload = { refresh_boundary_time: '06:00', daily_refresh_enabled: true, auto_recompute_enabled: true, auto_recompute_wait_minutes: 5,
+  pending_boundary: { previous_time: '05:00', effective_at: '2026-10-12T22:00:00Z' } };
 await openCycleSettings(); await flush(); root = activeModal();
+assert.ok(root.textContent.includes('10/13 06:00'), 'boundary effective date/time uses Shanghai across device timezones');
 const boundary = root.querySelector('#pf-cycle-boundary');
 assert.equal(boundary.parentElement.querySelector('button').getAttribute('aria-label'), '每日刷新时间（北京时间）：06:00');
 boundary._applyRetroValue('07:00', true);
@@ -350,4 +391,4 @@ tagPop.querySelector('[data-value=""]').click(); await flush();
 assert.equal(tagInput.value, ''); assert.equal(filterChanges, 1);
 assert.equal(managementCalls, 1);
 tagHost.remove();
-process.stdout.write('Shared time picker and six planning datetime regressions passed.\n');
+process.stdout.write('Shared time picker and eight Shanghai planning datetime regressions passed.\n');

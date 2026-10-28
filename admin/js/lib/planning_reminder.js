@@ -1,6 +1,6 @@
 // Reminder state persists across mounts of the cached planning page.
-import { modal, toast, esc, icon } from '../ui.js?v=20261025-console-latency-r1';
-import { fmtClock } from './planning_display.js?v=20261025-console-latency-r1';
+import { modal, toast, esc, icon } from '../ui.js?v=20261027-note-latency-r3';
+import { fmtClock } from './planning_display.js?v=20261027-note-latency-r3';
 
 // 闹钟错过太久就静默跳过（只对未来 2 分钟内与刚过期的情况响铃）
 const ALARM_GRACE_MS = 2 * 60 * 1000;
@@ -145,7 +145,9 @@ export function createPlanningReminder() {
 
     checkAlarms(board) {
       const now = Date.now();
-      for (const occ of board.progress) {
+      const parked = (board.attention || []).filter(occ => occ.is_parked
+        && !occ.superseded_at && ['pending', 'in_progress', 'deferred', 'partial'].includes(occ.status));
+      for (const occ of [...board.progress, ...parked]) {
         if (occ.alarm_start && occ.est_start) {
           this.fireAlarm(occ, 'start', '待办开始', occ.content, occ.est_start, now);
         }

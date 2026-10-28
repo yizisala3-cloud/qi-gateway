@@ -2,6 +2,8 @@
 const ESTIMATE_FIELDS = ['est_start', 'est_end', 'nominal_start',
   'estimated_time_source', 'fixed_source', 'schedule_managed', 'is_fixed'];
 const COMMITTED_FIELDS = [...ESTIMATE_FIELDS, 'sort_order'];
+const openOrderRows = board => [...(board?.progress || []), ...(board?.attention || [])
+  .filter(row => row.is_parked && ['pending', 'in_progress', 'deferred', 'partial'].includes(row.status))];
 
 export function acceptsOccurrenceReceipt(before, receipt) {
   const oldTime = timestampMicros(before?.updated_at);
@@ -17,8 +19,9 @@ export function mergeOccurrenceReceipt(board, receipt, { allowInsert = false } =
   if (!acceptsOccurrenceReceipt(before, receipt)) return board;
   const next = { ...board };
   sections.forEach(key => { next[key] = (board[key] || []).filter(row => row.id !== receipt.id); });
+  if (receipt.superseded_at || board.superseded_ids?.includes(receipt.id)) return next;
   const destination = ['pending', 'in_progress', 'deferred', 'partial'].includes(receipt.status)
-    ? 'progress' : receipt.status === 'timeout' ? 'attention' : 'done';
+    ? (receipt.is_parked ? 'attention' : 'progress') : receipt.status === 'timeout' ? 'attention' : 'done';
   next[destination].push(receipt);
   next.progress.sort((a, b) => Number(!!a.is_parked) - Number(!!b.is_parked) || a.sort_order - b.sort_order || a.id - b.id);
   next.done.sort((a, b) => (b.closed_at || '').localeCompare(a.closed_at || '') || b.id - a.id);
@@ -83,19 +86,20 @@ export function mergeOrderReceipt(board, ids, result, expectedBoard, priorOrderB
   if (result?.replayed || !expectedBoard) return board;
   const source = board || expectedBoard;
   const positions = new Map(ids.map((id, index) => [id, index]));
-  if (source.progress.length !== positions.size
-      || source.progress.some((occ) => !positions.has(occ.id))) return board;
+  const members = openOrderRows(source);
+  if (members.length !== positions.size
+      || members.some((occ) => !positions.has(occ.id))) return board;
   const estimates = new Map((result?.estimates || []).map((occ) => [occ.id, occ]));
-  const committed = new Map(expectedBoard.progress.map((occ) => {
+  const committed = new Map(openOrderRows(expectedBoard).map((occ) => {
     const estimate = result?.schedule_applied ? estimates.get(occ.id) : null;
     const fields = estimate ? Object.fromEntries(ESTIMATE_FIELDS.filter((key) => Object.hasOwn(estimate, key))
       .map((key) => [key, estimate[key]])) : {};
     return [occ.id, { ...occ, ...fields, sort_order: positions.get(occ.id),
       time_updating: result?.recompute_enabled !== false && !result?.schedule_applied }];
   }));
-  const expected = new Map(expectedBoard.progress.map((occ) => [occ.id, occ]));
-  const prior = new Map((priorOrderBoard?.progress || []).map((occ) => [occ.id, occ]));
-  if (source.progress.some((occ) => !matchesSnapshot(occ, expected.get(occ.id), committed.get(occ.id))
+  const expected = new Map(openOrderRows(expectedBoard).map((occ) => [occ.id, occ]));
+  const prior = new Map(openOrderRows(priorOrderBoard).map((occ) => [occ.id, occ]));
+  if (members.some((occ) => !matchesSnapshot(occ, expected.get(occ.id), committed.get(occ.id))
       && !matchesSnapshot(occ, prior.get(occ.id), committed.get(occ.id)))) return board;
 
   // Order/time and the automatic switch have independent authority. A read
@@ -117,6 +121,8 @@ export function mergeOrderReceipt(board, ids, result, expectedBoard, priorOrderB
   }
   return { ...source, recompute,
     conflicts: result?.schedule_applied ? [] : source.conflicts,
+    attention: (source.attention || []).map(occ => committed.has(occ.id)
+      ? mergeFields(occ, committed.get(occ.id), source.now || expectedBoard.now) : occ),
     progress: source.progress.map((occ) => mergeFields(occ, committed.get(occ.id), source.now || expectedBoard.now))
       .sort((a, b) => Number(!!a.is_parked) - Number(!!b.is_parked) || a.sort_order - b.sort_order),
   };
@@ -126,8 +132,8 @@ export function mergeOrderReceipt(board, ids, result, expectedBoard, priorOrderB
 // scheduling fields of the same occurrences are synchronized from the board.
 export function mergeOccurrencesFromBoard(occurrences, board, previousBoard) {
   if (!board || !previousBoard) return occurrences;
-  const latest = new Map(board.progress.map((occ) => [occ.id, occ]));
-  const before = new Map(previousBoard.progress.map((occ) => [occ.id, occ]));
+  const latest = new Map(openOrderRows(board).map((occ) => [occ.id, occ]));
+  const before = new Map(openOrderRows(previousBoard).map((occ) => [occ.id, occ]));
   const updated = occurrences.map((occ) => {
     const committed = latest.get(occ.id);
     return committed && matchesSnapshot(occ, before.get(occ.id), committed)

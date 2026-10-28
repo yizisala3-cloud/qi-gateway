@@ -1,10 +1,9 @@
-"""Read-only QQ generation sharing the gateway model/persona/memory configuration."""
+"""QQ generation with its own persona and the shared model/memory configuration."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from pathlib import Path
 
 import httpx
 
@@ -24,17 +23,14 @@ class QQModel:
     def __init__(self, client, settings, catalog, context_builder=build_context):
         self.client, self.settings, self.catalog = client, settings, catalog
         self.context_builder = context_builder
-        self.prompt = (Path(settings.system_prompt_file).read_text(encoding="utf-8")
-                       if settings.system_prompt_file else "你是和主人进行QQ私聊的AI助手。按人格设定自然交流，只依据真实上下文，不编造经历或操作结果。")
-        if len(self.prompt)>100000:
-            raise ValueError("QQ主提示词超过100000字符")
+        self.prompt = "你正在参与QQ私聊。按QQBot人设自然交流，只依据真实上下文，不编造经历或操作结果。"
 
     async def generate(self, history, query, proactive=False):
         upstream = await asyncio.to_thread(model_config.resolve, "qq")
         turns = [{"role":r["role"],"content":r["content"]} for r in history]
         try:
             context = await asyncio.to_thread(self.context_builder, query, extract_recent_turns(turns),
-                                              include_eventide=False, include_recent_chat=False)
+                                              "qq", include_eventide=False, include_recent_chat=False)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -1,0 +1,11 @@
+{
+  "base_image": "localhost:5000/qi-gateway:planning-visual-r1-20261027",
+  "base_image_id": "sha256:5e68e2f9e071112685d4f9aa735e4867cb0d36d8d86181b0ad1c0b632e8c5fd5",
+  "image": "localhost:5000/qi-gateway:planning-order-memory-r1-20261027",
+  "server_path": "/data/qi-gateway-releases/planning-order-memory-r1-20261027",
+  "revision": "a02f939c37baa092fbe126ee21084a5375012ea8",
+  "frontend_version": "20261026-planning-visual-r1",
+  "files": {
+    "supabase/migrations/20261027020000_planning_order_memory.sql": "ed6ee5b6a0806a9a709816e85acd0a2df2e463186ed00b59c76cc3e2fdaa5484"
+  }
+}

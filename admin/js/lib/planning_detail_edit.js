@@ -1,12 +1,13 @@
 // Field editors keep the existing detail layout, selection and atomic receipt.
-import { gw } from '../api.js?v=20261025-console-latency-r1';
-import { esc, toast, icon } from '../ui.js?v=20261025-console-latency-r1';
-import { bindNoteInput, focusEditorEnd } from './planning_notes.js?v=20261025-console-latency-r1';
+import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { esc, toast, icon } from '../ui.js?v=20261027-note-latency-r3';
+import { bindNoteInput, focusEditorEnd } from './planning_notes.js?v=20261027-note-latency-r3';
 
 export const resultUnknown = error => error?.resultUnknown || !error?.status || error.status >= 500;
 const scopeText = value => value === 'current_and_future' ? '当前及未来' : '仅未来';
 const clock = value => value ? new Date(new Date(value).getTime() + 8 * 3600000).toISOString().slice(11, 16) : '';
 const groupFor = key => ['alarm_start', 'alarm_end', 'timer_minutes'].includes(key) ? 'alarm' : key === 'note' ? 'note' : key.includes('minutes') ? 'duration' : key.startsWith('window_') ? 'window' : 'name';
+const cleanNote = value => String(value || '').replace(/\r\n?/g, '\n').trim() || null;
 
 export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, initRetroFields, onSaved, onCancel }) {
   const drafts = new Map(), pending = new Map(), parking = new Map(), uncertain = new Map();
@@ -20,9 +21,10 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
     }
   };
   const feedback = (s, text) => { if (owns(s)) s.host.querySelector('[data-edit-feedback]').textContent = text; };
+  const contextPath = (s, noteOnly = s.noteOnly) => `/admin/api/planning/tasks/${s.taskId}/${noteOnly ? 'note' : 'detail-edit'}${s.occurrenceId ? `?occurrence_id=${s.occurrenceId}` : ''}`;
   const fields = s => {
     const values = { ...s.values };
-    if (s.detachedValues) return { ...values, ...s.detachedValues };
+    if (s.detachedChanges) return { ...values, ...s.detachedChanges };
     const name = s.title.querySelector('[data-edit-title]');
     if (name) values[s.nameField] = name.value;
     if (s.note) values.note = s.note.read();
@@ -39,7 +41,19 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
     }
     return values;
   };
-  const draft = s => Object.fromEntries(Object.entries(fields(s)).filter(([k, v]) => v !== s.baseline[k]));
+  const draft = s => {
+    if (s.ready) return Object.fromEntries(Object.entries(fields(s)).filter(([k, v]) => v !== s.baseline[k]));
+    // Previously retained edits remain authoritative even when their controls
+    // are not mounted yet. Only newly visible inputs use the preload baseline.
+    const changes = { ...s.inheritedDraft };
+    for (const [key, value] of Object.entries(fields(s))) {
+      if (!Object.hasOwn(s.preloadBaseline, key)) continue;
+      if (Object.hasOwn(s.inheritedDraft, key) && value === s.inheritedDraft[key]) continue;
+      if (value !== s.preloadBaseline[key]) changes[key] = value;
+      else delete changes[key];
+    }
+    return changes;
+  };
   const preview = (s, field, target) => {
     target.innerHTML = s.originals.get(target);
     const button = target.querySelector('[data-act="task-detail-edit"]');
@@ -92,12 +106,15 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
         drafts.set(s.key, draft(s));
         // Starting the write captures this owner and request before selection changes.
         if (!s.failed && !s.unknown && !s.composing) void api.save(s, true);
-      } else if (s.loading && s.activeFields.has('alarm')) {
-        // A reminder can change before the guarded context GET finishes.
-        // Capture its values while this DOM still belongs to the old selection.
-        s.detachedValues = fields(s);
-        drafts.set(s.key, s.detachedValues);
-        pending.set(s.taskId, s);
+      } else if (s.preloadBaseline) {
+        // Only explicit edits may outlive the initial read. Untouched stale UI
+        // values must never acquire the fresh snapshot's authority on return.
+        const changes = draft(s);
+        if (Object.keys(changes).length) {
+          s.detachedChanges = changes;
+          drafts.set(s.key, changes);
+          if (s.loading) pending.set(s.taskId, s);
+        } else drafts.delete(s.key);
       }
       if (session === s) { restore(s); session = null; }
     },
@@ -125,6 +142,22 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       const kind = occurrence ? 'occ' : 'task', id = occurrence?.id ?? taskId;
       if (api.isActive(kind, id)) {
         if (session.unknown || session.loading || pending.has(taskId)) return;
+        if (!session.ready) {
+          const s = session;
+          s.activeFields.add(field);
+          s.openField = field;
+          s.loadPromise = s.load(field === 'note' ? s.noteOnly : false);
+          await s.loadPromise;
+          return;
+        }
+        if (session.noteOnly && field !== 'note') {
+          session.noteOnly = false;
+          session.activeFields.add(field);
+          session.openField = field;
+          session.loadPromise = api.reload(session);
+          await session.loadPromise;
+          return;
+        }
         session.activeFields.add(field);
         if (session.ready) api.activate(session, field);
         await session.loadPromise;
@@ -143,7 +176,10 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       host.dataset.detailEditBar = '';
       const s = { taskId, occurrenceId: occurrence?.id ?? null, kind, id, key: `${kind}:${id}`,
         owner: captureOwner(), originalSave, host, root: detail.el, title: detail.el.querySelector('.detail-title'),
-        originals: new Map(), blocked: new Map(), activeFields: new Set([field]), ready: false, loading: true, unknown: false };
+        originals: new Map(), blocked: new Map(), activeFields: new Set([field]), ready: false, loading: true };
+      s.inheritedDraft = { ...drafts.get(s.key) };
+      s.unknown = uncertain.has(s.key);
+      s.noteOnly = uncertain.get(s.key)?.request.noteOnly ?? field === 'note';
       session = s;
       detail.el.classList.add('is-inline-editing');
       // Keep the original facts, reminder controls and operation groups in place.
@@ -165,7 +201,10 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       s.listeners = {
         input: () => { if (!s.needsReload) s.failed = false; },
         compositionstart: () => { s.composing = true; },
-        compositionend: () => { s.composing = false; },
+        compositionend: () => {
+          s.composing = false;
+          if (s.saveRequested && s.ready && !s.loading && !s.needsReload) void api.save(s);
+        },
         focusout: event => {
           if (!event.target.closest(editable)) return;
           if (event.relatedTarget?.closest('[data-act="task-detail-edit"]')) return;
@@ -180,32 +219,65 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       };
       for (const [event, handler] of Object.entries(s.listeners)) s.root.addEventListener(event, handler);
       s.root.addEventListener('keydown', s.keydown);
-      s.loadPromise = (async () => {
-      try {
-        s.context = await gw(`/admin/api/planning/tasks/${taskId}/detail-edit${occurrence ? `?occurrence_id=${occurrence.id}` : ''}`);
-        s.occurrenceId = s.context.occurrence_id;
-        s.loading = false;
-        if (!owns(s)) {
-          if (s.detachedValues) {
-            api.render(s, true);
-            pending.delete(s.taskId);
-            await api.save(s, true, true);
-          }
-          return;
+      if (field === 'note') {
+        const target = s.root.querySelector('[data-detail-field="note"]');
+        if (target) {
+          s.initialNote = cleanNote(target.querySelector('textarea')?.value ?? occurrence?.note);
+          s.values = { note: s.initialNote, ...drafts.get(s.key) };
+          s.originals.set(target, target.innerHTML);
+          target.innerHTML = `<div class="plan-task-note is-note-editing"><div class="plan-task-note-head"><label for="pe-note">备注</label><span id="pe-note-count" class="char-count"></span></div>
+            <textarea id="pe-note" rows="3" aria-label="编辑备注" placeholder="点击添加备注">${esc(s.values.note || '')}</textarea></div>`;
+          s.note = bindNoteInput(target, 'pe-note');
+          s.earlyNote = true;
+          if (uncertain.has(s.key)) s.note.input.disabled = true;
+          host.innerHTML = '<span data-edit-feedback role="status">可先输入，正在核对保存范围…</span>';
+          focusEditorEnd(s.note.input);
         }
-        api.render(s);
-      } catch (error) {
-        if (!owns(s)) {
-          if (pending.get(s.taskId) === s) pending.delete(s.taskId);
-          if (s.detachedValues) toast(`提醒未保存：${error.message}。草稿已保留，请返回原待办重试`, 'warn');
-          return;
-        }
-        s.loading = false;
-        host.innerHTML = `<span role="alert">读取失败：${esc(error.message)}</span><button class="btn btn-secondary btn-sm" data-edit-retry>重试</button><button class="btn btn-secondary btn-sm" data-edit-cancel>取消</button>`;
-        host.querySelector('[data-edit-retry]').onclick = () => { api.detach(); api.open(taskId, occurrence, field); };
-        host.querySelector('[data-edit-cancel]').onclick = () => api.cancel(s);
       }
-      })();
+      s.preloadBaseline = s.earlyNote ? { note: s.initialNote } : {};
+      for (const [key, selector] of [['alarm_start', '[data-alarm-start]'], ['alarm_end', '[data-alarm-end]'], ['timer_minutes', '[data-timer-input]']]) {
+        const input = s.root.querySelector(selector);
+        if (!input) continue;
+        s.preloadBaseline[key] = input.type === 'checkbox' ? input.defaultChecked : input.defaultValue.trim() || null;
+        if (s.unknown) { s.blocked.set(input, input.disabled); input.disabled = true; }
+        const restored = drafts.get(s.key);
+        if (!restored || !Object.hasOwn(restored, key)) continue;
+        if (input.type === 'checkbox') input.checked = !!restored[key];
+        else input.value = restored[key] || '';
+      }
+      s.load = async (noteOnly = s.noteOnly) => {
+        s.loading = true;
+        if (owns(s)) host.innerHTML = `<span data-edit-feedback role="status">${s.earlyNote ? '可先输入，正在核对保存范围…' : '正在读取生效范围，草稿保留…'}</span>`;
+        if (!owns(s) && s.detachedChanges) pending.set(s.taskId, s);
+        try {
+          s.context = await gw(contextPath(s, noteOnly));
+          s.noteOnly = noteOnly;
+          s.occurrenceId = s.context.occurrence_id;
+          s.loading = false;
+          if (!owns(s)) {
+            if (s.detachedChanges) {
+              api.render(s, true);
+              pending.delete(s.taskId);
+              if (s.needsReload) toast('草稿需要核对保存范围，已保留，请返回原待办核对', 'warn');
+              else await api.save(s, true, true);
+            }
+            return;
+          }
+          api.render(s);
+          if (s.saveRequested && !s.composing && !s.needsReload) void api.save(s);
+        } catch (error) {
+          if (!owns(s)) {
+            if (pending.get(s.taskId) === s) pending.delete(s.taskId);
+            if (s.detachedChanges) toast(`修改未保存：${error.message}。草稿已保留，请返回原待办重试`, 'warn');
+            return;
+          }
+          s.loading = false;
+          host.innerHTML = `<span data-edit-feedback role="alert">读取失败：${esc(error.message)}；草稿保留</span><button class="btn btn-secondary btn-sm" data-edit-retry>重试</button><button class="btn btn-secondary btn-sm" data-edit-cancel>取消</button>`;
+          host.querySelector('[data-edit-retry]').onclick = () => { s.loadPromise = s.load(noteOnly); };
+          host.querySelector('[data-edit-cancel]').onclick = () => api.cancel(s);
+        }
+      };
+      s.loadPromise = s.load();
       await s.loadPromise;
     },
     render(s, detached = false) {
@@ -225,20 +297,34 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
         const phase = k === 'hollow_start_minutes' ? 'start' : k === 'hollow_end_minutes' ? 'end' : null;
         initial[k] = String(currentTime ? occurrences.find(r => (r.phase ?? null) === phase)?.estimated_minutes ?? task[k] ?? '' : task[k] ?? '');
       }
+      const retainedNote = s.earlyNote ? s.note : null;
+      const previousFocus = retainedNote ? document.activeElement : null;
+      const earlyChanges = !s.ready ? s.detachedChanges || draft(s) : null;
+      if (earlyChanges) {
+        drafts.set(s.key, earlyChanges);
+        s.needsReload = Object.keys(earlyChanges).some(key => !Object.hasOwn(s.preloadBaseline, key) || initial[key] !== s.preloadBaseline[key]);
+        s.failed = !!s.needsReload;
+      }
+      if (retainedNote && !Object.hasOwn(earlyChanges || {}, 'note')) {
+        retainedNote.input.value = initial.note || '';
+        retainedNote.update();
+      }
       if (detached) {
         s.baseline = initial;
-        s.values = { ...initial, ...s.detachedValues };
+        s.values = { ...initial, ...s.detachedChanges };
         s.ready = true;
         s.readOnly = task.task_type === 'once' && occurrences.length > 0 && scope.text === 'future';
         return;
       }
-      for (const [el, html] of s.originals) el.innerHTML = html;
-      s.note = null;
+      for (const [el, html] of s.originals) if (!retainedNote || !el.contains(retainedNote.input)) el.innerHTML = html;
+      s.note = retainedNote;
+      s.earlyNote = false;
       s.baseline = initial;
       s.values = { ...initial, ...drafts.get(s.key) };
       for (const key of Object.keys(drafts.get(s.key) || {})) s.activeFields.add(groupFor(key));
       s.noFutureTime = task.task_type === 'once' && occurrences.length > 0 && !currentTime;
       s.readOnly = task.task_type === 'once' && occurrences.length > 0 && scope.text === 'future';
+      if (retainedNote && s.readOnly) retainedNote.input.dataset.editLocked = 'true';
       s.resident = task.task_type === 'once' && !task.target_date;
       s.host.innerHTML = `<button class="btn btn-secondary btn-sm" data-editor-control data-edit-save>${icon('check')}保存</button>
         <button class="btn btn-secondary btn-sm" data-editor-control data-edit-reload hidden>重读生效范围</button>
@@ -250,17 +336,25 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
         s.values = { ...s.values, ...s.request.body.changes };
         for (const key of Object.keys(s.request.body.changes)) s.activeFields.add(groupFor(key));
       }
-      const alarmDraft = { ...drafts.get(s.key), ...unresolved?.request.body.changes };
       for (const [key, selector] of [['alarm_start', '[data-alarm-start]'], ['alarm_end', '[data-alarm-end]'], ['timer_minutes', '[data-timer-input]']]) {
         const input = s.root.querySelector(selector);
-        if (!input || !(key in alarmDraft)) continue;
-        if (input.type === 'checkbox') input.checked = !!s.values[key];
-        else input.value = s.values[key] || '';
+        if (!input) continue;
+        // Fresh server values become the visible defaults; explicit local
+        // changes (including uncertain requests) remain the current values.
+        if (input.type === 'checkbox') {
+          input.defaultChecked = !!initial[key];
+          input.checked = !!s.values[key];
+        } else {
+          input.defaultValue = initial[key] || '';
+          input.value = s.values[key] || '';
+        }
       }
       s.ready = true;
       const focusField = s.openField || [...s.activeFields].at(-1);
+      s.preserveFocus = !!retainedNote && previousFocus !== retainedNote.input;
       for (const field of s.activeFields) api.activate(s, field);
       api.activate(s, focusField);
+      s.preserveFocus = false;
       if (s.readOnly) {
         feedback(s, '该单次待办已经结束，历史记录不可修改，也没有未来轮次。');
       }
@@ -271,6 +365,10 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       }
       s.host.querySelector('[data-edit-save]').onclick = () => api.save(s);
       s.host.querySelector('[data-edit-reload]').onclick = () => api.reload(s);
+      if (s.needsReload) {
+        s.host.querySelector('[data-edit-reload]').hidden = false;
+        feedback(s, '草稿需要核对保存范围，已保留；请重读生效范围后核对再保存。');
+      }
     },
     activate(s, field) {
       if (!owns(s) || !s.ready || field === 'alarm') return;
@@ -289,7 +387,8 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       const scopeValue = field === 'name' ? scope.name || scope.text : field === 'note' ? scope.text : scope.time;
       s.host.querySelector('[data-edit-save]').setAttribute('data-tooltip', `${{ name: '名称', note: '备注', duration: '耗时', window: '时段' }[field]} · ${scopeText(scopeValue)}；离开编辑位置自动保存`);
       if (target.querySelector('[data-edit-title], #pe-note, [data-edit-field], [data-inline-window]')) {
-        target.querySelector('input:not([type="hidden"]),textarea,button')?.focus({ preventScroll: true }); return;
+        if (!s.preserveFocus) target.querySelector('input:not([type="hidden"]),textarea,button')?.focus({ preventScroll: true });
+        return;
       }
       if (!s.originals.has(target)) s.originals.set(target, target.innerHTML);
       const locked = s.readOnly || (s.noFutureTime && ['duration', 'window'].includes(field));
@@ -312,7 +411,7 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
       target.querySelectorAll('input,textarea,button').forEach(el => {
         if (locked || field === 'window' && s.resident) { el.disabled = true; el.dataset.editLocked = 'true'; }
       });
-      focusEditorEnd(target.querySelector('input:not([type="hidden"]),textarea,button'));
+      if (!s.preserveFocus) focusEditorEnd(target.querySelector('input:not([type="hidden"]),textarea,button'));
     },
     cancel(s) {
       if (!owns(s) || pending.has(s.taskId) || s.unknown) return;
@@ -323,21 +422,40 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
     },
     async reload(s) {
       if (!owns(s) || pending.has(s.taskId) || s.unknown) return;
+      if (!s.ready) { s.loadPromise = s.load(); return s.loadPromise; }
       drafts.set(s.key, draft(s));
+      const previousContext = s.context;
+      const upgrading = previousContext.note_only && !s.noteOnly;
       s.loading = true;
       busy(s, true);
       try {
-        const ctx = await gw(`/admin/api/planning/tasks/${s.taskId}/detail-edit${s.occurrenceId ? `?occurrence_id=${s.occurrenceId}` : ''}`);
+        const ctx = await gw(contextPath(s));
         if (!owns(s)) return;
         s.context = ctx;
         s.failed = s.needsReload = false;
         api.render(s);
         feedback(s, '已重读生效范围，草稿保留。请核对范围后再次保存。');
-      } catch (error) { feedback(s, `重读失败：${error.message}；草稿已保留。`); }
+        if (upgrading && Object.keys(drafts.get(s.key) || {}).some(key => ctx.task[key] !== previousContext.task[key])) {
+          s.failed = s.needsReload = true;
+          s.host.querySelector('[data-edit-reload]').hidden = false;
+          feedback(s, '正在修改的内容已在其他位置改变，草稿已保留；请重读生效范围后核对再保存。');
+        }
+      } catch (error) {
+        s.failed = s.needsReload = true;
+        if (owns(s)) s.host.querySelector('[data-edit-reload]').hidden = false;
+        feedback(s, `重读失败：${error.message}；草稿已保留。`);
+      }
       finally { s.loading = false; busy(s, false); }
     },
     async save(s, automatic = false, detached = false) {
-      if (!(owns(s) || detached && s.detachedValues) || !s.ready || s.loading || pending.has(s.taskId) || automatic && (s.failed || s.unknown || s.composing)) return;
+      if (owns(s) && s.earlyNote && s.loading && !automatic && !s.unknown) {
+        s.saveRequested = true;
+        feedback(s, '正在核对保存范围，完成后保存…');
+        return;
+      }
+      if (!(owns(s) || detached && s.detachedChanges) || !s.ready || s.loading || pending.has(s.taskId) || automatic && (s.failed || s.unknown || s.composing)) return;
+      if (s.needsReload && !s.unknown) { feedback(s, '请先重读生效范围；草稿已保留。'); return; }
+      s.saveRequested = false;
       if (!s.unknown) {
         const values = fields(s);
         const changes = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== s.baseline[k]));
@@ -346,19 +464,27 @@ export function createPlanningDetailEdit({ getDetail, captureOwner, isCurrent, i
           if (!automatic) toast('没有需要保存的修改');
           return;
         }
+        if (s.context.note_only && Object.keys(changes).some(key => key !== 'note')) {
+          if (detached) { s.ready = false; await s.load(false); return; }
+          s.noteOnly = false;
+          await api.reload(s);
+          if (owns(s) && !s.needsReload) return api.save(s, automatic);
+          return;
+        }
         if (!values[s.nameField].trim()) { s.failed = true; api.activate(s, 'name'); feedback(s, '请填写待办名称'); return; }
         if ('window_start_tod' in changes || 'window_end_tod' in changes) {
           changes.window_start_tod = values.window_start_tod;
           changes.window_end_tod = values.window_end_tod;
         }
-        s.request = { key: crypto.randomUUID(), body: { changes, token: s.context.token, occurrence_id: s.occurrenceId } };
+        s.request = { key: crypto.randomUUID(), noteOnly: s.noteOnly,
+          body: { changes, token: s.context.token, occurrence_id: s.occurrenceId } };
       }
       pending.set(s.taskId, s);
       busy(s, true);
       feedback(s, '正在校验并保存…');
       let saved;
       try {
-        saved = await gw(`/admin/api/planning/tasks/${s.taskId}/detail-edit`, {
+        saved = await gw(`/admin/api/planning/tasks/${s.taskId}/${s.request.noteOnly ? 'note' : 'detail-edit'}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': s.request.key },
           body: JSON.stringify(s.request.body),
         });

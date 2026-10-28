@@ -1,30 +1,30 @@
 // pages/planning.js - 规划管理：四类型待办 + 时间排程 + 排列模式 + 浏览器闹钟/计时器
 // 四区域以页签切换（复用记忆管理 .tabs/.tab），「当前待办」内再以 .subtabs 三分区切换；
 // 数据按需加载：今日看板保留 30 秒提醒轮询，首次/失效切入时刷新可见列表。
-import { gw } from '../api.js?v=20261025-console-latency-r1';
+import { gw } from '../api.js?v=20261027-note-latency-r3';
 import {
   loading, empty, errorBlock, tag, toast, modal, confirm, delegate, icon, esc,
   createDetailPanel,
-} from '../ui.js?v=20261025-console-latency-r1';
-import { createRetroTimeField } from '../lib/retro_time.js?v=20261025-console-latency-r1';
-import { createRetroSelectField } from '../lib/retro_select.js?v=20261025-console-latency-r1';
+} from '../ui.js?v=20261027-note-latency-r3';
+import { createRetroTimeField } from '../lib/retro_time.js?v=20261027-note-latency-r3';
+import { createRetroSelectField } from '../lib/retro_select.js?v=20261027-note-latency-r3';
 import {
   TASK_TYPE_LABELS, TASK_TYPES, STATUS_META, CLOSED_STATUSES,
   fmtClock, fmtRange, fmtDue, taskTypeSummary, miniEmpty, formatIntervalMinutes,
   itemMeta, isClosedOcc, formatLoggedDuration, durationText, durationDetailRows,
-  itemBadges, itemHtml,
-} from '../lib/planning_display.js?v=20261025-console-latency-r1';
-import { openTaskForm } from '../lib/planning_task_form.js?v=20261025-console-latency-r1';
-import { createPlanningDialogs } from '../lib/planning_dialogs.js?v=20261025-console-latency-r1';
-import { createPlanningSort } from '../lib/planning_sort.js?v=20261025-console-latency-r1';
-import { createPlanningReminder } from '../lib/planning_reminder.js?v=20261025-console-latency-r1';
-import { createPlanningReads } from '../lib/planning_reads.js?v=20261025-console-latency-r1';
-import { createPlanningActions } from '../lib/planning_actions.js?v=20261025-console-latency-r1';
-import { taskNotePreview, openTaskNote, editTaskNoteInline } from '../lib/planning_notes.js?v=20261025-console-latency-r1';
-import { mergeOrderReceipt, mergeOccurrencesFromBoard, mergeOccurrenceReceipt, acceptsOccurrenceReceipt } from '../lib/planning_sync.js?v=20261025-console-latency-r1';
-import { createPlanningDetailEdit } from '../lib/planning_detail_edit.js?v=20261025-console-latency-r1';
+  itemBadges, itemHtml, progressDisplayOrder,
+} from '../lib/planning_display.js?v=20261027-note-latency-r3';
+import { openTaskForm } from '../lib/planning_task_form.js?v=20261027-note-latency-r3';
+import { createPlanningDialogs } from '../lib/planning_dialogs.js?v=20261027-note-latency-r3';
+import { createPlanningSort } from '../lib/planning_sort.js?v=20261027-note-latency-r3';
+import { createPlanningReminder } from '../lib/planning_reminder.js?v=20261027-note-latency-r3';
+import { createPlanningReads } from '../lib/planning_reads.js?v=20261027-note-latency-r3';
+import { createPlanningActions } from '../lib/planning_actions.js?v=20261027-note-latency-r3';
+import { taskNotePreview, openTaskNote, editTaskNoteInline } from '../lib/planning_notes.js?v=20261027-note-latency-r3';
+import { mergeOrderReceipt, mergeOccurrencesFromBoard, mergeOccurrenceReceipt, acceptsOccurrenceReceipt } from '../lib/planning_sync.js?v=20261027-note-latency-r3';
+import { createPlanningDetailEdit } from '../lib/planning_detail_edit.js?v=20261027-note-latency-r3';
 
-import { sendOccurrenceCommand } from '../lib/planning_commands.js?v=20261025-console-latency-r1';
+import { sendOccurrenceCommand } from '../lib/planning_commands.js?v=20261027-note-latency-r3';
 
 const detailHeading = (label, name) => `<h4 class="plan-detail-section-title">${icon(name)}<span>${esc(label)}</span><span class="plan-detail-rule" aria-hidden="true"></span></h4>`;
 const detailRange = (start, end) => start && !end ? `${fmtClock(start)} ～` : fmtRange(start, end);
@@ -341,8 +341,8 @@ export default {
     if (!pending) {
       pending = (async () => {
         const module = tab === 'memo'
-          ? await import('../lib/planning_memo.js?v=20261025-console-latency-r1')
-          : await import('../lib/planning_goals.js?v=20261025-console-latency-r1');
+          ? await import('../lib/planning_memo.js?v=20261027-note-latency-r3')
+          : await import('../lib/planning_goals.js?v=20261027-note-latency-r3');
         if (this.reads !== reads || this.root !== root) return null;
         if (tab === 'memo') {
           this.memo = module.createPlanningMemo({
@@ -674,14 +674,14 @@ export default {
     const done = this.root.querySelector('#planning-done');
 
     progress.innerHTML = board.progress.length
-      ? board.progress.map((occ) => this.itemHtml(occ, {
+      ? progressDisplayOrder(board.progress, this.reorderMode).map((occ) => this.itemHtml(occ, {
         draggable: true,
         idle: occ.task_type === 'idle',
       })).join('')
       : miniEmpty('今天还没有待办，新建一个或等 0 点刷新');
     attention.innerHTML = board.attention.length
       ? board.attention.map((occ) => this.itemHtml(occ)).join('')
-      : miniEmpty('没有需要处理的异常待办');
+      : miniEmpty('没有待处理或已沉底的待办');
     done.innerHTML = board.done.length
       ? board.done.map((occ) => this.itemHtml(occ, { closed: true })).join('')
       : miniEmpty('今天还没有关闭的记录');
@@ -1171,7 +1171,11 @@ export default {
       return result;
     };
     try {
-      if (act === 'start') await post('/start');
+      if (act === 'start') {
+        const actionRoot = this.root;
+        await post('/start');
+        if (this.root === actionRoot && this.activeTab === 'today') this.switchSection('progress');
+      }
       else if (act === 'finish' || act === 'complete') return this.askCompleteDuration(id, post);
       else if (act === 'partial') return this.askPartial(id);
       else if (act === 'defer') return this.askNewTime(id, 'deferred', '延后到什么时间？');

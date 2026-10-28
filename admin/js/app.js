@@ -1,15 +1,16 @@
 // app.js - shell: login, sidebar, routing, theme, mobile drawers
-import { NAV, ROUTE_INDEX } from './routes.js?v=20261025-console-latency-r1';
-import { loading, errorBlock, icon, esc } from './ui.js?v=20261025-console-latency-r1';
-import { gw, getToken, setToken, clearToken } from './api.js?v=20261025-console-latency-r1';
-import { initHeaderDivider } from './lib/header_divider.js?v=20261025-console-latency-r1';
-import { initRetroSelects } from './lib/retro_select.js?v=20261025-console-latency-r1';
-import { initRetroTooltips } from './lib/retro_tooltip.js?v=20261025-console-latency-r1';
-import { initHelpNotes } from './lib/help_notes.js?v=20261025-console-latency-r1';
-import { initScrollbars } from './lib/scrollbars.js?v=20261025-console-latency-r1';
+import { NAV, ROUTE_INDEX } from './routes.js?v=20261027-note-latency-r3';
+import { loading, errorBlock, icon, esc } from './ui.js?v=20261027-note-latency-r3';
+import { gw, getToken, setToken, clearToken } from './api.js?v=20261027-note-latency-r3';
+import { initHeaderDivider } from './lib/header_divider.js?v=20261027-note-latency-r3';
+import { initRetroSelects } from './lib/retro_select.js?v=20261027-note-latency-r3';
+import { initRetroTooltips } from './lib/retro_tooltip.js?v=20261027-note-latency-r3';
+import { initHelpNotes } from './lib/help_notes.js?v=20261027-note-latency-r3';
+import { initScrollbars } from './lib/scrollbars.js?v=20261027-note-latency-r3';
 
 const DEFAULT_ROUTE = 'planning';
-const ASSET_VERSION = '20261026-model-config-rows-r5';
+const ASSET_VERSION = '20261027-note-latency-r3';
+const PERSONA_ASSET_VERSION = '20261028-persona-fixes-r1';
 
 function applyTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
@@ -107,7 +108,7 @@ async function route() {
   try { currentMod?.unmount?.(); } catch {}
   currentMod = null;
   try {
-    const pageVersion = ASSET_VERSION;
+    const pageVersion = key === 'persona' ? PERSONA_ASSET_VERSION : ASSET_VERSION;
     const mod = (await import(`./pages/${key}.js?v=${pageVersion}`)).default;
     if (seq !== routeSeq) return;
     currentMod = mod;

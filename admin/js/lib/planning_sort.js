@@ -1,6 +1,6 @@
 // Candidate order belongs to this controller until confirmation or cancellation.
-import { gw } from '../api.js?v=20261025-console-latency-r1';
-import { toast } from '../ui.js?v=20261025-console-latency-r1';
+import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { toast } from '../ui.js?v=20261027-note-latency-r3';
 
 export function createPlanningSort({
   getRoot, getProgressList, getBoard, getActiveTab, getActiveSection,
@@ -11,6 +11,7 @@ export function createPlanningSort({
   let pending = false;
   let request = null;
   let expectedOrder = [];
+  let parkedOrder = [];
   let stopDrag = null;
   const feedback = (message = '') => {
     const host = getRoot()?.querySelector('[data-reorder-feedback]');
@@ -32,7 +33,12 @@ export function createPlanningSort({
       if (getActiveSection() !== 'progress') selectSection('progress');
       session += 1;
       request = null;
-      expectedOrder = items.map(({ id, sort_order = 0, status = 'pending', is_parked = false }) => ({ id, sort_order, status, is_parked }));
+      // The API protects the entire open set. Parked rows are hidden from the
+      // draggable list but remain at its tail in the submitted schedule.
+      parkedOrder = (getBoard()?.attention || []).filter(row => row.is_parked
+        && ['pending', 'in_progress', 'deferred', 'partial'].includes(row.status))
+        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+      expectedOrder = [...items, ...parkedOrder].map(({ id, sort_order = 0, status = 'pending', is_parked = false }) => ({ id, sort_order, status, is_parked }));
       invalidateToday();
       setReorderMode(true);
       feedback();
@@ -56,6 +62,7 @@ export function createPlanningSort({
       stopDrag?.(true);
       const ids = [...getProgressList().querySelectorAll('.plan-item')]
         .map((el) => Number(el.dataset.occ)).filter(Boolean);
+      ids.push(...parkedOrder.map(row => row.id));
       const signature = JSON.stringify(ids);
       if (!request || request.signature !== signature) request = { signature, key: crypto.randomUUID() };
       const owner = session;
@@ -120,9 +127,13 @@ export function createPlanningSort({
       list.querySelectorAll('.plan-item').forEach((item) => {
         item.onpointerdown = (e) => {
           if (!e.target.closest('.plan-handle')) return;
-          if (!getReorderMode()) sort.enterReorder({ render: false });
-          list.classList.toggle('reordering', getReorderMode());
-          sort.startDrag(e, item);
+          if (!getReorderMode()) {
+            sort.enterReorder();
+            // Entering reorder restores scheduling order and replaces nodes.
+            const current = [...getProgressList().querySelectorAll('.plan-item')]
+              .find(row => row.dataset.occ === item.dataset.occ);
+            if (current) sort.startDrag(e, current);
+          } else sort.startDrag(e, item);
         };
       });
     },
@@ -149,7 +160,9 @@ export function createPlanningSort({
       let geometry = items.map((el) => el.getBoundingClientRect());
       let bounds = pageScroll ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect();
       let latestY = e.clientY;
-      const grabY = e.clientY - rect.top;
+      const pointerStartY = e.clientY;
+      let moved = false;
+      const grabY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
       let index = origin;
       let candidate = items;
       const clone = item.cloneNode(true);
@@ -165,6 +178,9 @@ export function createPlanningSort({
       let ended = false;
       const draw = () => {
         if (ended) return;
+        // Switching from the pinned view changes row geometry underneath the
+        // pointer. A click alone must never become a candidate order change.
+        if (!moved) { frame = requestAnimationFrame(draw); return; }
         const margin = Math.min(56, (bounds.bottom - bounds.top) / 4);
         const step = latestY < bounds.top + margin ? -Math.min(18, (bounds.top + margin - latestY) / 3)
           : latestY > bounds.bottom - margin ? Math.min(18, (latestY - bounds.bottom + margin) / 3) : 0;
@@ -187,7 +203,12 @@ export function createPlanningSort({
         clone.style.transform = `translateY(${latestY - grabY - rect.top}px)`;
         frame = requestAnimationFrame(draw);
       };
-      const move = (ev) => { if (ev.pointerId === e.pointerId) latestY = ev.clientY; };
+      const move = (ev) => {
+        if (ev.pointerId === e.pointerId) {
+          latestY = ev.clientY;
+          moved ||= Math.abs(latestY - pointerStartY) > 3;
+        }
+      };
       const resize = () => {
         items.forEach((el) => { el.style.transform = ''; });
         geometry = items.map((el) => el.getBoundingClientRect());

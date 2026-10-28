@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from .persona import load_persona
+from .channel_persona import load_channel_persona
 from .memory_search import search_memories, format_memories_for_injection, format_event_time
 from .memory_recall import record_memories_in_background
 from . import app_settings
@@ -146,7 +147,7 @@ def build_recent_chat_context(limit: int = 10) -> str:
 
 # ── 主入口：完整上下文构建 ────────────────────────
 
-def build_context(user_message: str = "", history_turns=None, *,
+def build_context(user_message: str = "", history_turns=None, persona_channel: str = "default", *,
                   include_eventide: bool = True, include_recent_chat: bool = True) -> str:
     """并发拼装完整上下文注入内容。
 
@@ -156,9 +157,13 @@ def build_context(user_message: str = "", history_turns=None, *,
         history_turns: 最近几轮普通 user/assistant 对话 [(role, text)]，
                        仅扩展向量召回的 embedding 输入；为空时向量通道
                        只用当前消息。
+        persona_channel: default、qq 或 sky；只选择该渠道人设，其他上下文机制不变。
     """
+    if persona_channel not in ("default", "qq", "sky"):
+        raise ValueError("Unsupported persona channel")
     futures = {
-        "persona": _submit(load_persona),
+        "persona": (_submit(load_persona) if persona_channel == "default"
+                    else _submit(load_channel_persona, persona_channel)),
     }
     results: dict[str, str] = {}
 

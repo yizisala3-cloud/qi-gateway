@@ -1,6 +1,6 @@
 // Shared paper calendar and time picker. Hidden values retain the caller's id/value
 // and input-event contract; memory continues to normalize/preserve timestamps itself.
-import { esc, icon, registerFloatingSurface } from '../ui.js?v=20261025-console-latency-r1';
+import { esc, icon, registerFloatingSurface } from '../ui.js?v=20261027-note-latency-r3';
 
 let activeRetroTimePop = null;
 let sequence = 0;
