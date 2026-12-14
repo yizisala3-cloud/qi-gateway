@@ -1,13 +1,16 @@
 // Goal UI owns its reads, drafts and durable operation identities. Progress is
 // always supplied by the server; task creation reuses the existing task form.
-import { gw } from '../api.js?v=20261027-note-latency-r3';
-import { modal, confirm, toast, esc, icon, loading, empty, errorBlock } from '../ui.js?v=20261027-note-latency-r3';
-import { createRetroSelectField } from './retro_select.js?v=20261027-note-latency-r3';
-import { TASK_TYPE_LABELS } from './planning_display.js?v=20261027-note-latency-r3';
+import { gw } from '../api.js?v=20261029-qq-planning-r2';
+import { modal, confirm, toast, esc, icon, loading, empty, errorBlock } from '../ui.js?v=20261029-qq-planning-r2';
+import { createRetroSelectField } from './retro_select.js?v=20261029-qq-planning-r2';
+import { TASK_TYPE_LABELS, statusTag } from './planning_display.js?v=20261029-qq-planning-r2';
+import { amountPerExecution, bindGoalEstimate } from './planning_goal_estimate.js?v=20261112';
+import { createGoalDailyNotes } from './planning_goal_daily_notes.js?v=20261112-r4';
 
 export const GOAL_TASK_TYPES = ['daily', 'interval', 'weekly', 'monthly'];
 const BASE = '/admin/api/planning/goals';
 const STORE = 'qi-planning-goal-pending-v1';
+const READ_TIMEOUT = 10_000;
 export const resultUnknown = error => !error?.status || error.status >= 500 || error.resultUnknown;
 
 export function goalProgress(goal) {
@@ -24,8 +27,29 @@ function progressHtml(goal) {
 }
 
 const description = goal => `${goal.content} · ${goal.target_value} ${goal.unit}`;
+const goalSection = goal => goal.achieved ? 'done' : 'progress';
+const isGoalRow = goal => goal && Number.isSafeInteger(goal.id) && typeof goal.content === 'string'
+  && Number.isSafeInteger(goal.executed_count) && goal.executed_count >= 0
+  && Number.isSafeInteger(goal.planned_count) && goal.planned_count > 0
+  && Number.isFinite(Number(goal.percentage));
 const actionButton = (action, text, id = '', style = 'secondary') =>
   `<button class="btn btn-${style} btn-sm" data-goal-act="${action}" data-goal-id="${id}">${text}</button>`;
+
+function timelineHtml(state) {
+  const days = state.days.map(({ day, note, occurrences }) => `<li class="goal-day">
+    <time datetime="${esc(day)}">${esc(day)}</time>
+    ${occurrences.length ? `<ul class="goal-day-tasks">${occurrences.map(({ content, phase, status }) => `<li>
+      <span>${esc(content)}${phase === 'start' ? ' · 开始阶段' : phase === 'end' ? ' · 结束阶段' : ''}</span>${statusTag(status)}</li>`).join('')}</ul>`
+      : '<p class="muted">当天没有关联待办</p>'}
+    ${note ? `<p class="goal-day-note goal-description-text copyable-text">${esc(note)}</p>` : '<p class="muted">无备注</p>'}
+  </li>`).join('');
+  const feedback = state.request ? '<p class="muted" role="status">正在读取每日记录…</p>'
+    : state.error ? `<div role="alert">${errorBlock(esc(state.error))}</div>`
+      : !days ? '<p class="muted">还没有每日记录</p>' : '';
+  return `${days ? `<ol class="goal-days">${days}</ol>` : ''}${feedback}
+    ${!state.request && (state.error || state.nextBefore)
+      ? actionButton('timeline-more', state.error ? '重试读取' : '查看更早日期', state.id, 'quiet') : ''}`;
+}
 
 export function createGoalOperation(action, id, payload) {
   const suffix = action === 'link' ? '/link' : action === 'adjust' ? '/progress' : '';
@@ -42,8 +66,11 @@ export async function sendGoalOperation(op) {
 
 export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, onTaskChanged }) {
   let root = null, shown = false, epoch = 0, readId = 0, selected = null;
+  let section = 'progress', sectionButtons = [], listHost = null;
   let rows = [], loaded = false, readError = '', editor = null;
-  let pendingRead = null;
+  let notes = null, renderedGoal = '';
+  let timeline = null;
+  let pendingRead = null, listRevision = 0;
   let presentation = 0;
   let lifecycle = new AbortController(), actionRoot = null, actionListener = null;
   const operations = new Map(), flows = new Map(), busy = new Set();
@@ -90,6 +117,117 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
   const canPresent = owner => !!owner && current(owner.epoch) && shown
     && owner.serial === presentation && !owner.signal.aborted;
   const find = id => rows.find(row => row.id === id);
+  function clearGoalSelection() {
+    selected = null;
+    notes?.dispose();
+    notes = null;
+    renderedGoal = '';
+    clearSelection();
+  }
+  function updateRows(nextRows) {
+    rows = nextRows;
+    const selection = find(selected);
+    if (selected && (!selection || goalSection(selection) !== section)) clearGoalSelection();
+    const expanded = find(timeline?.id);
+    if (timeline && (!expanded || goalSection(expanded) !== section)) closeTimeline();
+  }
+
+  function closeTimeline() {
+    timeline?.request?.abort();
+    timeline = null;
+  }
+
+  function paintTimeline(state) {
+    const panel = listHost?.querySelector(`#goal-timeline-${state.id}`);
+    if (!panel) return;
+    const focusInside = panel.contains(document.activeElement) && document.activeElement !== panel;
+    panel.innerHTML = timelineHtml(state);
+    if (focusInside) panel.focus({ preventScroll: true });
+  }
+
+  async function readTimeline(state, { before = null, oldestDay = before ? null : state.days.at(-1)?.day } = {}) {
+    if (!shown || timeline !== state) return;
+    state.request?.abort();
+    const request = new AbortController();
+    state.request = request;
+    state.retry = null;
+    state.error = '';
+    paintTimeline(state);
+    const cached = state.days;
+    const updated = before ? cached.filter(row => row.day >= before) : [];
+    let cursor = before;
+    let hasOlder = false;
+    try {
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(READ_TIMEOUT)]);
+      do {
+        const query = cursor ? `?before=${encodeURIComponent(cursor)}` : '';
+        const result = await gw(`${BASE}/${state.id}/daily-history${query}`, { signal });
+        if (timeline !== state || state.request !== request) return;
+        if (!Array.isArray(result?.days) || result.days.some(day => !Array.isArray(day?.occurrences))
+          || (result.next_before && (!result.days.length || (cursor && result.next_before >= cursor)))) {
+          throw new Error('未收到有效的每日记录');
+        }
+        updated.push(...result.days);
+        cursor = result.next_before;
+        hasOlder = cursor && oldestDay && cursor > oldestDay;
+        // Replace the confirmed range. Keep cached older dates until their page succeeds.
+        state.days = hasOlder ? [...updated, ...cached.filter(row => row.day < cursor)] : updated;
+        state.nextBefore = cursor;
+        if (hasOlder) paintTimeline(state);
+      } while (hasOlder);
+    } catch (error) {
+      if (timeline !== state || state.request !== request) return;
+      state.retry = { before: cursor, oldestDay };
+      state.error = `每日记录读取失败：${error.message}`;
+    } finally {
+      if (timeline === state && state.request === request) {
+        state.request = null;
+        paintTimeline(state);
+      }
+    }
+  }
+
+  function applyReceipt(op, result) {
+    if (result?.id !== op.id) return;
+    if (op.action === 'delete') {
+      if (result.deleted === true) updateRows(rows.filter(row => row.id !== op.id));
+      return;
+    }
+    if (!isGoalRow(result) || typeof result.achieved !== 'boolean' || !Number.isSafeInteger(result.version)) return;
+    const previous = find(result.id);
+    // Replayed receipts may predate the current row or a deletion already seen in the list.
+    if (previous && result.version > previous.version) {
+      updateRows(rows.map(row => row.id === result.id ? result : row));
+    }
+  }
+
+  async function verifyCreated(id, owner) {
+    if (!current(owner)) return { id, unverified: true };
+    ++readId; // Discard collection reads that may predate the committed create.
+    const revision = listRevision;
+    const wasListed = Boolean(find(id));
+    try {
+      const goal = await gw(`${BASE}/${id}`, { signal: AbortSignal.timeout(READ_TIMEOUT) });
+      if (!isGoalRow(goal) || goal.id !== id) throw new Error('未收到有效的目标数据');
+      if (!current(owner)) return goal;
+      const listed = find(id);
+      // A later collection read or a local deletion can win during verification.
+      if (listRevision !== revision || (wasListed && !listed)) return listed || { id, missing: true };
+      if (listed && listed.version >= goal.version) return listed;
+      updateRows([goal, ...rows.filter(row => row.id !== id)].sort((a, b) => b.id - a.id));
+      return goal;
+    } catch (error) {
+      if (error.status !== 404) return { id, unverified: true };
+      if (current(owner)) updateRows(rows.filter(row => row.id !== id));
+      return { id, missing: true };
+    }
+  }
+
+  function acknowledge(result, message) {
+    if (result.missing) toast('原操作已确认，目标已删除', 'warn');
+    else if (result.unverified) toast('目标已保存，暂时无法核对当前状态，可重新读取列表', 'warn');
+    else toast(message);
+  }
   function dialog(options) {
     let handle;
     handle = modal({ ...options, onDismiss: () => {
@@ -114,43 +252,80 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
 
   function render(forceDetail = false) {
     if (!root) return;
-    root.innerHTML = `${recoveryHtml()}${readError ? `<div role="alert">${errorBlock(esc(readError))}
+    const counts = { progress: 0, done: 0 };
+    const visible = rows.filter(goal => {
+      const key = goalSection(goal);
+      counts[key]++;
+      return key === section;
+    });
+    for (const button of sectionButtons) {
+      const key = button.dataset.goalSection;
+      button.classList.toggle('active', key === section);
+      button.setAttribute('aria-pressed', String(key === section));
+      button.querySelector('.plan-count').textContent = loaded ? String(counts[key]) : '';
+    }
+    const emptyMessage = section === 'done'
+      ? empty('还没有已完成的目标', '达到计划执行次数后，目标会显示在这里。')
+      : empty('还没有进度中的目标', '点击上方“新建目标”，开始一个新计划。');
+    listHost.innerHTML = `${recoveryHtml()}${readError ? `<div role="alert">${errorBlock(esc(readError))}
       ${actionButton('reload', '重新读取')}</div>` : ''}
-      ${!loaded ? (readError ? '' : loading()) : !rows.length ? empty('还没有长期目标', '点击上方“新建目标”，保存后即可关联重复待办。') :
-        `<div class="goal-list">${rows.map(goal => `<button type="button" class="goal-card ${selected === goal.id ? 'selected' : ''}"
+      ${!visible.length ? (loaded ? emptyMessage : readError ? '' : loading()) :
+        `<div class="goal-list">${visible.map(goal => {
+          const expanded = timeline?.id === goal.id;
+          return `<div class="goal-entry"><button type="button" class="goal-card ${selected === goal.id ? 'selected' : ''}"
           data-goal-act="select" data-goal-id="${goal.id}">
           <span class="goal-card-title">${esc(description(goal))}</span>
           ${progressHtml(goal)}
           <span class="goal-card-meta"><span>${goal.achieved ? `${icon('check')}已达标` : '进行中'}</span>
           <span>${goal.current_link ? `关联：${esc(goal.current_link.task_content)}` : '未关联待办'}</span></span>
-        </button>`).join('')}</div>`}`;
+        </button>
+        <button type="button" class="goal-timeline-toggle" data-goal-act="timeline" data-goal-id="${goal.id}"
+          aria-expanded="${expanded}" aria-controls="goal-timeline-${goal.id}">
+          ${expanded ? '收起每日记录' : '展开每日记录'} ${icon('chevron-down')}
+        </button>
+        <div id="goal-timeline-${goal.id}" class="goal-timeline" tabindex="-1" ${expanded ? '' : 'hidden'}>${expanded ? timelineHtml(timeline) : ''}</div>
+      </div>`; }).join('')}</div>`}`;
     if (selected && shown) renderDetail(forceDetail);
   }
 
   function renderDetail(force = false) {
     const goal = find(selected);
-    if (!goal || !shown || !root) return;
+    if (!goal || goalSection(goal) !== section || !shown || !root) return;
     const detail = getDetail();
     if (!force && detail?.el?.closest('.page-with-detail')?.classList.contains('detail-collapsed')) return;
     if (!force && window.matchMedia('(max-width: 1100px)').matches && !detail?.isOpenMobile()) return;
+    const fingerprint = JSON.stringify(goal);
+    if (!force && fingerprint === renderedGoal && notes?.element.isConnected) return;
+    renderedGoal = fingerprint;
+    if (detail?.body && notes?.goalId !== goal.id) {
+      notes?.dispose();
+      notes = { goalId: goal.id, ...createGoalDailyNotes(goal.id, () => {
+        if (timeline?.id === goal.id) void readTimeline(timeline);
+      }) };
+    }
+    const noteFocus = notes?.element.contains(document.activeElement) ? document.activeElement : null;
     const link = goal.current_link;
     const prior = goal.history || [];
-    detail?.render({ title: `<span class="goal-heading">${esc(description(goal))}</span>`,
+    const amount = goal.amount_per_execution ?? amountPerExecution(goal.target_value, goal.planned_count);
+    detail?.render({ title: `<button type="button" class="goal-title-button" data-goal-act="full" data-goal-id="${goal.id}" title="查看目标全文"><span class="goal-heading">${esc(description(goal))}</span></button>`,
       badges: `<span class="tag">${goal.achieved ? '已达标' : '进行中'}</span>`,
-      html: `<div class="goal-detail">${progressHtml(goal)}
-        ${actionButton('full', '查看目标全文', goal.id, 'quiet')}
-        <p class="muted text-sm">完整完成整轮后自动累计，达标后继续记录。</p>
+      html: `<div class="goal-detail">
+        ${goal.detail ? `<div class="goal-link"><strong>目标详情</strong><p class="goal-description-text copyable-text">${esc(goal.detail)}</p></div>` : ''}
+        ${amount ? `<p class="muted text-sm">预计每次完成 ${esc(amount)} ${esc(goal.unit)}</p>` : ''}
+        <p class="muted text-sm" data-help-note="目标累计规则">完整完成整轮后自动累计，达标后继续记录。</p>
         <div class="goal-link"><strong>当前关联</strong><p>${link ? esc(link.task_content) : '未关联待办'}</p>
           ${link ? `<span class="muted text-sm">${esc(TASK_TYPE_LABELS[link.task_type] || link.task_type)}${link.refresh_enabled === false ? ' · 刷新已暂停' : ''}</span>` : '<p class="muted text-sm">可以先手动修正次数，稍后再关联。</p>'}</div>
         ${prior.length ? `<p class="muted text-sm">保留 ${prior.length} 段历史关联的贡献。</p>
           ${actionButton('history', '查看关联历史', goal.id, 'quiet')}` : ''}
-        </div>`,
+        <div data-goal-notes></div></div>`,
       actions: `<div class="goal-actions">${actionButton('edit', `${icon('edit')}编辑`, goal.id)}
         ${actionButton('adjust', '修正次数', goal.id)}
         ${actionButton('link', link ? '更换关联' : '关联已有待办', goal.id)}
         ${actionButton('new-task', '新建并关联待办', goal.id)}
         ${link ? actionButton('unlink', '解除关联', goal.id, 'quiet') : ''}
         ${actionButton('delete', '删除目标', goal.id, 'danger-line')}</div>` });
+    if (notes) detail?.body?.querySelector('[data-goal-notes]')?.append(notes.element);
+    noteFocus?.focus({ preventScroll: true });
   }
 
   async function load() {
@@ -160,17 +335,14 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
       try {
         const result = await gw(BASE);
         if (!current(owner) || sequence !== readId) return;
-        if (!Array.isArray(result) || result.some(goal => !goal || !Number.isSafeInteger(goal.id)
-          || typeof goal.content !== 'string' || !Number.isSafeInteger(goal.executed_count)
-          || goal.executed_count < 0 || !Number.isSafeInteger(goal.planned_count) || goal.planned_count <= 0
-          || !Number.isFinite(Number(goal.percentage)))) {
+        if (!Array.isArray(result) || result.some(goal => !isGoalRow(goal))) {
           throw new Error('未收到有效的目标数据，请重新读取');
         }
-        rows = result; loaded = true; readError = '';
-        if (selected && !find(selected)) { selected = null; clearSelection(); }
+        loaded = true; readError = ''; listRevision++;
+        updateRows(result);
       } catch (error) {
         if (!current(owner) || sequence !== readId) return;
-        readError = `目标读取失败：${error.message}。已有数据显示为上次读取结果。`;
+        readError = `目标读取失败：${error.message}。${loaded ? '暂时显示已知的目标状态。' : ''}`;
       }
       if (current(owner) && sequence === readId) render();
     })();
@@ -179,24 +351,32 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
     if (pendingRead === job) pendingRead = null;
   }
 
-  async function changed() {
+  function reloadVisible() {
+    if (timeline) void readTimeline(timeline);
+    return load();
+  }
+
+  function changed() {
     ++readId; // Any read begun before this committed write is obsolete.
-    await load();
+    return reloadVisible();
   }
 
   function commit(op) {
     const pending = operationWrites.get(op.key);
     if (pending) return pending;
+    const owner = epoch;
     operations.set(op.key, op); persist();
     ++readId;
     // Reopening recovery while the original request is pending joins its real
     // outcome. A duplicate caller must never receive an empty success result.
     const work = Promise.resolve().then(async () => {
       try {
-        const result = await sendGoalOperation(op);
+        const receipt = await sendGoalOperation(op);
+        const result = op.action === 'create' ? await verifyCreated(receipt.id, owner) : receipt;
         operations.delete(op.key); persist();
+        if (op.action !== 'create' && current(owner)) applyReceipt(op, result);
         void changed().catch(error => {
-          console.error({ location: 'planning_goals.refreshAfterCommit', goalId: op.goalId, stack: error.stack });
+          console.error({ location: 'planning_goals.refreshAfterCommit', goalId: result?.id ?? op.id, stack: error.stack });
           toast('目标操作已保存，列表更新失败，请重新读取', 'warn');
         });
         return result;
@@ -230,19 +410,31 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
     let body;
     if (adjusting) body = `<div class="field"><label for="goal-count">已执行次数</label>
       <input type="number" id="goal-count" min="0" step="1" value="${goal.executed_count}"></div>
-      <p class="muted text-sm">输入希望显示的次数。修正会保存，之后完成的整轮继续累计。</p>`;
-    else body = `<div class="field"><label for="goal-content">目标内容</label>
+      <p class="muted text-sm" data-help-note="次数修正规则">输入希望显示的次数。修正会保存，之后完成的整轮继续累计。</p>`;
+    else body = `<div class="field"><label for="goal-content">目标名称</label>
       <input id="goal-content" type="text" value="${esc(goal?.content || '')}" placeholder="例如：看书"></div>
+      <div class="field"><label for="goal-description">目标详情（可选）</label>
+        <textarea id="goal-description" rows="3" maxlength="50000" placeholder="填写具体要求，关联后显示在待办备注区"></textarea></div>
       <div class="goal-fields"><div class="field"><label for="goal-value">目标数值</label>
         <input id="goal-value" type="number" step="any" min="0" value="${esc(goal?.target_value || '')}" placeholder="200"></div>
       <div class="field"><label for="goal-unit">单位</label><input id="goal-unit" value="${esc(goal?.unit || '')}" placeholder="页、h、天"></div></div>
+      <div class="field"><label for="goal-amount">预计每次完成</label>
+        <div class="goal-amount-control">
+          <input id="goal-amount" type="number" step="any" min="0" placeholder="例如：5" aria-describedby="goal-amount-unit">
+          <span id="goal-amount-unit" data-goal-unit>单位</span>
+        </div>
+      </div>
       <div class="field"><label for="goal-planned">计划执行次数</label>
-        <input id="goal-planned" type="number" min="1" step="1" value="${goal?.planned_count || ''}" placeholder="例如：40"></div>
-      <p class="muted text-sm" data-help-note="计划次数">次数由你填写，系统不会根据数值、单位或待办内容换算。目标可先保存，稍后关联待办。</p>`;
+        <input id="goal-planned" type="number" min="1" step="1" value="${goal?.planned_count || ''}" placeholder="例如：40">
+      </div>
+      <p class="muted text-sm" data-help-note="计划次数" data-help-for="goal-planned">填写每次完成量或次数，另一项自动计算；计划次数向上取整。目标可先保存，稍后关联待办。</p>`;
     const handle = dialog({ title: adjusting ? '修正已执行次数' : editing ? '编辑目标' : '新建目标',
       body: `${body}<div data-goal-error role="alert" hidden></div>`,
       footer: '<button class="btn btn-secondary" data-cancel>取消</button><button class="btn btn-primary" data-save>保存</button>' });
     editor = handle;
+    const detailInput = handle.root.querySelector('#goal-description');
+    if (detailInput) detailInput.value = goal?.detail || '';
+    const getAmount = adjusting ? null : bindGoalEstimate(handle.root, goal);
     const save = handle.root.querySelector('[data-save]'), feedback = handle.root.querySelector('[data-goal-error]');
     handle.root.querySelector('[data-cancel]').onclick = handle.close;
     save.onclick = async () => {
@@ -262,10 +454,13 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
           else {
             const value = handle.root.querySelector('#goal-value').value;
             if (!value || !Number.isFinite(Number(value)) || Number(value) <= 0) throw new Error('目标数值必须为正数');
+            const amount = getAmount();
             payload = { content: handle.root.querySelector('#goal-content').value.trim(), target_value: value,
+              detail: detailInput.value,
               unit: handle.root.querySelector('#goal-unit').value.trim(),
+              amount_per_execution: amount,
               planned_count: countValue(handle.root.querySelector('#goal-planned').value, 1, '计划执行次数') };
-            if (!payload.content || !payload.unit) throw new Error('请填写目标内容和单位');
+            if (!payload.content || !payload.unit) throw new Error('请填写目标名称和单位');
           }
           if (goal) payload.expected_version = goal.version;
           op = createGoalOperation(action, id, payload);
@@ -273,8 +468,16 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
         const saved = await commit(op);
         if (!saved) return;
         const keepSelection = canPresent(owner) && handle.root.isConnected;
-        op = null; handle.close(); toast(adjusting ? '次数已修正' : '目标已保存');
-        if (keepSelection) { clearSelection(); selected = saved.id; render(true); }
+        op = null; handle.close(); acknowledge(saved, adjusting ? '次数已修正' : '目标已保存');
+        if (keepSelection) {
+          if (action === 'create') section = 'progress';
+          const visibleGoal = find(saved.id);
+          if (visibleGoal && goalSection(visibleGoal) === section) {
+            clearSelection();
+            selected = saved.id;
+          } else clearGoalSelection();
+          render(true);
+        }
       } catch (error) {
         const unknown = op && operations.has(op.key);
         feedback.hidden = false;
@@ -334,7 +537,7 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
   async function simple(action, id, owner) {
     const goal = await fresh(id);
     if (!canPresent(owner)) return;
-    const accepted = await ask(owner, action === 'delete' ? '删除此目标？关联待办将保留。' : '解除当前关联？已有贡献与手动修正将保留。');
+    const accepted = await ask(owner, action === 'delete' ? '删除此目标及其每日备注？关联待办将保留。' : '解除当前关联？已有贡献与手动修正将保留。');
     if (!accepted || !canPresent(owner)) return;
     const op = createGoalOperation(action === 'delete' ? 'delete' : 'link', id,
       { expected_version: goal.version, ...(action === 'delete' ? {} : { task_id: null }) });
@@ -428,7 +631,30 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
     const button = event.target.closest('[data-goal-act]');
     if (!button || button.disabled) return;
     const kind = button.dataset.goalAct, rawId = button.dataset.goalId, id = Number(rawId);
+    if (kind === 'section') {
+      const next = button.dataset.goalSection;
+      if (next === section) return;
+      beginPresentation();
+      section = next;
+      clearGoalSelection();
+      closeTimeline();
+      render();
+      return;
+    }
     if (kind === 'select') { beginPresentation(); clearSelection(); selected = id; render(true); return; }
+    if (kind === 'timeline') {
+      const opening = timeline?.id !== id;
+      closeTimeline();
+      if (opening) timeline = { id, days: [], nextBefore: null, request: null, error: '' };
+      render();
+      listHost.querySelector(`[data-goal-act="timeline"][data-goal-id="${id}"]`)?.focus({ preventScroll: true });
+      if (opening) void readTimeline(timeline);
+      return;
+    }
+    if (kind === 'timeline-more') {
+      if (timeline?.id === id && !timeline.request) void readTimeline(timeline, timeline.retry ?? { before: timeline.nextBefore });
+      return;
+    }
     const key = `${kind}:${rawId}`;
     if (busy.has(key)) return;
     const owner = beginPresentation();
@@ -436,21 +662,21 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
     busy.add(key); button.disabled = true;
     button.textContent = ['edit', 'adjust', 'link', 'new-task'].includes(kind) ? '正在读取…' : '正在处理…';
     try {
-      if (kind === 'reload') await load();
+      if (kind === 'reload') await reloadVisible();
       else if (kind === 'create') {
         const existing = [...operations.values()].find(op => op.action === 'create');
-        if (existing) await commit(existing); else await form('create', null, owner);
+        if (existing) acknowledge(await commit(existing), '原操作已确认'); else await form('create', null, owner);
       } else if (kind === 'edit' || kind === 'adjust') await form(kind, id, owner);
       else if (kind === 'link') await linkExisting(id, owner);
       else if (kind === 'delete' || kind === 'unlink') await simple(kind, id, owner);
       else if (kind === 'new-task') await newTask(id, owner);
-      else if (kind === 'recover') { const op = operations.get(rawId); if (op && await commit(op)) toast('原操作已确认'); }
+      else if (kind === 'recover') { const op = operations.get(rawId); if (op) acknowledge(await commit(op), '原操作已确认'); }
       else if (kind === 'recover-task') await recoverTask(id, owner);
       else if (kind === 'keep-task') { flows.delete(id); persist(); render(); }
       else if (kind === 'full') {
         const goal = await fresh(id);
         if (!canPresent(owner)) return;
-        dialog({ title: '目标全文', body: `<p class="goal-full-text">${esc(description(goal))}</p>`, footer: '' });
+        dialog({ title: '目标全文', body: `<p class="goal-full-text">${esc(description(goal))}</p>${goal.detail ? `<p class="goal-full-text goal-description-text">${esc(goal.detail)}</p>` : ''}`, footer: '' });
       }
       else if (kind === 'history') {
         const goal = await fresh(id);
@@ -466,10 +692,17 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
     finally { busy.delete(key); if (button.isConnected) { button.disabled = false; button.innerHTML = originalButton; } }
   }
 
-  const focus = () => { if (shown && root && !document.hidden) load(); };
+  const focus = () => { if (shown && root && !document.hidden) void reloadVisible(); };
   return {
     mount(host, actionsHost) {
       root = host; epoch++; presentation++; shown = false; selected = null; rows = []; loaded = false;
+      section = 'progress';
+      root.innerHTML = `<div class="subtabs" role="group" aria-label="长期目标进度">
+        <button type="button" class="subtab" data-goal-act="section" data-goal-section="progress" aria-controls="planning-goals-results">进度中 <span class="plan-count"></span></button>
+        <button type="button" class="subtab" data-goal-act="section" data-goal-section="done" aria-controls="planning-goals-results">已完成 <span class="plan-count"></span></button>
+      </div><div id="planning-goals-results"></div>`;
+      sectionButtons = root.querySelectorAll('[data-goal-section]');
+      listHost = root.querySelector('#planning-goals-results');
       lifecycle = new AbortController();
       const owner = epoch;
       actionRoot = actionsHost;
@@ -478,16 +711,24 @@ export function createPlanningGoals({ getDetail, clearSelection, openTaskForm, o
       window.addEventListener('focus', focus); document.addEventListener('visibilitychange', focus);
       render();
     },
-    show() { if (lifecycle.signal.aborted) lifecycle = new AbortController(); shown = true; return load(); },
+    show() { if (lifecycle.signal.aborted) lifecycle = new AbortController(); shown = true; return reloadVisible(); },
     hide() {
       shown = false; selected = null; ++readId; presentation++; lifecycle.abort();
+      if (timeline?.request) {
+        timeline.request.abort();
+        timeline.request = null;
+      }
+      notes?.dispose(); notes = null; renderedGoal = '';
       for (const handle of dialogs) handle.close?.();
       dialogs.clear(); editor = null;
     },
     refresh() { return shown && !pendingRead ? load() : Promise.resolve(); },
     dispose() {
       root = null; shown = false; epoch++; presentation++; ++readId;
+      closeTimeline();
+      sectionButtons = []; listHost = null;
       lifecycle.abort();
+      notes?.dispose(); notes = null; renderedGoal = '';
       actionRoot?.removeEventListener('click', actionListener);
       actionRoot = null; actionListener = null;
       for (const handle of dialogs) handle.close?.();

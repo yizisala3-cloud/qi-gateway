@@ -1,5 +1,5 @@
 // ui.js - shared retro UI components: icons, tags, modal, toast, detail panel
-export const ASSET_VERSION = '20261027-note-latency-r3';
+export const ASSET_VERSION = '20261029-qq-planning-r2';
 
 /* ---------- SVG icons (stroke, no emoji; object entries = fill icons with own viewBox) ---------- */
 const ICON_PATHS = {
@@ -43,6 +43,8 @@ const ICON_PATHS = {
   flame: '<path d="M12 3c1.2 2.8 4.5 4.4 4.5 8a4.5 4.5 0 0 1-9 0c0-1.8.8-3 1.6-4.1.4 1 1.2 1.6 1.2 1.6C10.6 6.6 11.2 4.8 12 3z"/>',
   star: '<path d="m12 2 3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 6.91-1.01L12 2z"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  key: '<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9M16 16l3-3M19 19l3-3"/>',
+  grip: '<circle cx="8" cy="5" r="1"/><circle cx="16" cy="5" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="16" cy="12" r="1"/><circle cx="8" cy="19" r="1"/><circle cx="16" cy="19" r="1"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
 };
 
@@ -150,7 +152,7 @@ function getOverlayState() {
   }
   return document[OVERLAY_STATE];
 }
-const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]';
+const FOCUSABLE = 'button, input, select, textarea, a[href], summary, [tabindex], [contenteditable="true"]';
 
 function canFocus(element) {
   return !!element?.isConnected && !element.matches(':disabled')
@@ -659,7 +661,7 @@ export function createDetailPanel(host, { fitViewport = false, centeredTablet = 
       const bodyTop = bodyEl.getBoundingClientRect().top;
       const bodyBottom = [...bodyEl.children].reduce((bottom, el) => {
         const style = getComputedStyle(el);
-        return Math.max(bottom, el.getBoundingClientRect().bottom + (parseFloat(style.marginBottom) || 0));
+        return Math.max(bottom, el.getBoundingClientRect().bottom + bodyEl.scrollTop + (parseFloat(style.marginBottom) || 0));
       }, bodyTop + (parseFloat(bodyStyle.paddingTop) || 0));
       const bodyHeight = bodyBottom - bodyTop + (parseFloat(bodyStyle.paddingBottom) || 0);
       const contentHeight = headEl.getBoundingClientRect().height + bodyHeight
@@ -700,7 +702,8 @@ export function createDetailPanel(host, { fitViewport = false, centeredTablet = 
     ? new ResizeObserver(scheduleViewport) : null;
   [headEl, bodyEl, footEl].forEach(el => resizeObserver?.observe(el));
   const contentObserver = fitViewport ? new MutationObserver(scheduleViewport) : null;
-  contentObserver?.observe(bodyEl, { childList: true, characterData: true, subtree: true });
+  contentObserver?.observe(bodyEl, { childList: true, characterData: true, subtree: true,
+    attributes: true, attributeFilter: ['open'] });
 
   collapseEl.addEventListener('click', () => {
     closeDrawer();
@@ -745,6 +748,7 @@ export function createDetailPanel(host, { fitViewport = false, centeredTablet = 
       window.visualViewport?.removeEventListener('scroll', scheduleViewport);
     },
     closeDrawer,
+    refreshLayout: scheduleViewport,
     isOpenMobile: () => host.classList.contains('detail-open'),
   };
 }

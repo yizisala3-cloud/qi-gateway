@@ -1,6 +1,6 @@
 // Planning display helpers: argument-only formatting and HTML; no DOM or network writes.
-import { tag, icon, esc } from '../ui.js?v=20261027-note-latency-r3';
-import { PLANNING_TIME_ZONE } from './planning_time.js?v=20261027-note-latency-r3';
+import { tag, icon, esc } from '../ui.js?v=20261029-qq-planning-r2';
+import { PLANNING_TIME_ZONE } from './planning_time.js?v=20261029-qq-planning-r2';
 
 export const TASK_TYPE_LABELS = {
   daily: '每日', interval: '间歇', weekly: '每周', monthly: '每月', once: '单次', idle: '闲时',
@@ -214,6 +214,7 @@ export function itemHtml(occ, { draggable = false, closed = false, idle = false 
         <div class="plan-item-title">${esc(occ.content)}</div>
         <div class="plan-item-meta"><span>${itemMeta(occ)}</span></div>
       </div>
-      <div class="plan-item-side"><div class="tag-row">${itemBadges(occ, conflictOccIds)}</div></div>
+      <div class="plan-item-side"><div class="tag-row">${itemBadges(occ, conflictOccIds)}
+        ${occ.task_is_active !== false ? `<button type="button" class="btn btn-secondary btn-sm" data-qq-reminder="${occ.task_id}" aria-label="设置QQ待办提醒">QQ提醒</button>` : ''}</div></div>
     </div>`;
 }

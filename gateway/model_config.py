@@ -25,7 +25,10 @@ from .logging_events import compute_key_ref, key_ref_label, provider_label, regi
 
 log = logging.getLogger("gateway.model_config")
 PURPOSES = {"chat": "日常聊天", "qq": "QQ", "sky": "光遇",
-            "analysis": "记忆提取与分析", "continuity": "连续感总结", "rumination": "反刍"}
+            "continuity": "连续感总结", "rumination": "反刍"}
+# Accept the retired route only when decoding existing stores. Reads leave the
+# store untouched; the next successful edit discards that unused binding.
+_RETIRED_PURPOSES = {"analysis"}
 _pinned = contextvars.ContextVar("model_config_snapshot", default=None)
 
 
@@ -71,7 +74,8 @@ def _decode(row):
     if (not isinstance(state, dict) or set(state) != {"providers", "routes"}
             or not isinstance(state["providers"], list) or not isinstance(state["routes"], dict)):
         raise ConfigError()
-    if type(row[0]) is not int or row[0] < 0 or len(state["providers"]) > 100 or set(state["routes"]) - set(PURPOSES):
+    if (type(row[0]) is not int or row[0] < 0 or len(state["providers"]) > 100
+            or set(state["routes"]) - set(PURPOSES) - _RETIRED_PURPOSES):
         raise ConfigError()
     if any(not isinstance(binding, dict) or set(binding) != {"provider_id", "key_id", "model"}
            or any(not isinstance(value, str) for value in binding.values())
@@ -88,6 +92,8 @@ def _decode(row):
     except (ConfigError, KeyError, TypeError) as exc:
         raise ConfigError() from exc
     register_runtime_secrets(key["value"] for provider in state["providers"] for key in provider["keys"])
+    state["routes"] = {purpose: binding for purpose, binding in state["routes"].items()
+                       if purpose not in _RETIRED_PURPOSES}
     return {**state, "revision": row[0]}
 
 
@@ -125,28 +131,31 @@ def pinned(fn):
     return wrapped
 
 
+def _environment_route(prefix, name):
+    return ModelRoute(getattr(cfg, prefix + "_BASE_URL").strip().rstrip("/"),
+                      getattr(cfg, prefix + "_API_KEY").strip(),
+                      getattr(cfg, prefix + "_MODEL").strip(), "env-" + prefix.lower(),
+                      provider_name=name)
+
+
 def defaults():
-    def env(prefix, name):
-        return ModelRoute(getattr(cfg, prefix + "_BASE_URL").strip().rstrip("/"),
-                          getattr(cfg, prefix + "_API_KEY").strip(),
-                          getattr(cfg, prefix + "_MODEL").strip(), "env-" + prefix.lower(),
-                          provider_name=name)
-    chat = env("UPSTREAM", "现有聊天服务")
-    analysis = env("ANALYSIS", "现有记忆分析服务")
-    continuity = env("CONTINUITY", "现有连续感服务")
+    chat = _environment_route("UPSTREAM", "现有聊天服务")
+    continuity = _environment_route("CONTINUITY", "现有连续感服务")
     rumination = ModelRoute(
         cfg.RUMINATION_BASE_URL.strip().rstrip("/") or continuity.base_url,
         cfg.RUMINATION_API_KEY.strip() or continuity.api_key,
         cfg.RUMINATION_MODEL.strip() or continuity.model,
         "env-rumination", provider_name="现有反刍服务")
-    return {"chat": chat, "qq": chat, "sky": chat, "analysis": analysis,
+    return {"chat": chat, "qq": chat, "sky": chat,
             "continuity": continuity, "rumination": rumination}
 
 
 def _providers(state):
     providers = list(state["providers"])
     seen = set()
-    for route in defaults().values():
+    # Other active purposes may already reference env-analysis. Preserve the
+    # provider identity and credentials independently of the retired purpose.
+    for route in [*defaults().values(), _environment_route("ANALYSIS", "现有记忆分析服务")]:
         if route.provider_id in seen or not route.configured:
             continue
         seen.add(route.provider_id)

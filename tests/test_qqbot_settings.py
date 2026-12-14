@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 from gateway.config import cfg
 from gateway.qqbot import QQRuntime
 from gateway.qqbot_settings import QQSettings, SettingsError, qqbot_settings_routes
-from tests.test_qqbot import Clock, Model, Transport, event
+from tests.test_qqbot import Clock, Model, Transport, event, wait_until
 
 
 class QQSettingsTests(unittest.IsolatedAsyncioTestCase):
@@ -40,9 +40,39 @@ class QQSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s['configured']);self.assertEqual(self.instances,[])
         self.assertEqual(list(self.root.iterdir()),[])
 
+    async def test_planning_switch_and_pause_persist_independently_from_chat(self):
+        await self.manager.save({'planning_enabled':True,'planning_paused':True})
+        self.assertFalse(self.manager.flags['enabled'])
+        self.assertFalse(self.manager.flags['proactive_enabled'])
+        self.assertEqual(self.instances,[])
+        await self.manager.save({'enabled':True,'proactive_enabled':True})
+        self.assertTrue(self.manager.runtime.config.planning_paused)
+        await self.manager.save({'planning_paused':False})
+        self.assertTrue(self.manager.flags['proactive_enabled'])
+        await self.manager.save({'enabled':False})
+        self.assertTrue(self.manager.flags['planning_enabled'])
+        second=self.make_manager(); self.addAsyncCleanup(second.shutdown)
+        self.assertTrue(second.flags['planning_enabled'])
+        self.assertFalse(second.flags['planning_paused'])
+
+    async def test_chat_switch_and_daily_quota_cannot_cancel_pending_task_reminder(self):
+        await self.manager.save({'enabled':True,'planning_enabled':True})
+        runtime=self.manager.runtime
+        runtime.transport.ready=False
+        runtime.store.queue('pending-task-reminder','planning',[{'type':'text','data':{'text':'待办提醒'}}],
+            '待办提醒',self.clock(),self.clock()+600,planning_context={'hard':False})
+        for changes in ({'proactive_enabled':True},{'daily_limit':30},{'proactive_enabled':False}):
+            await self.manager.save(changes)
+            row=runtime.store.conn.execute("select status from outbox where task_key='pending-task-reminder'").fetchone()
+            self.assertEqual(row['status'],'queued')
+        await self.manager.save({'planning_paused':True})
+        row=runtime.store.conn.execute("select status from outbox where task_key='pending-task-reminder'").fetchone()
+        self.assertEqual(row['status'],'failed')
+
     async def test_saved_choices_restore_and_override_environment_after_restart(self):
         await self.manager.save({'enabled':True});await self.manager.save({'proactive_enabled':True})
         self.assertEqual(json.loads((self.root/'switches.json').read_text()),{'enabled':True,'proactive_enabled':True,'daily_limit':3,
+            'planning_enabled':False,'planning_paused':False,
             'active_start':'09:00','active_end':'22:00'})
         await self.manager.shutdown()
         second=self.make_manager();self.addAsyncCleanup(second.shutdown);await second.startup()
@@ -143,7 +173,7 @@ class QQSettingsTests(unittest.IsolatedAsyncioTestCase):
         await runtime.ingest(event(1,'hello'));await runtime.reply_once();await runtime.send_once()
         self.clock.advance(1900);runtime.activate();runtime.model.wait=asyncio.Event()
         task=asyncio.create_task(runtime.proactive_once())
-        await asyncio.sleep(0);await asyncio.sleep(0)
+        await wait_until(lambda: runtime.proactive_generation is not None)
         self.assertIsNotNone(runtime.proactive_generation)
         await self.manager.save({'proactive_enabled':False})
         await asyncio.wait_for(task,0.5)
@@ -181,6 +211,7 @@ class QQSettingsTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.save({'enabled':True})
         await asyncio.gather(self.manager.save({'proactive_enabled':True}),self.manager.save({'enabled':False}))
         self.assertEqual(self.manager.flags,{'enabled':False,'proactive_enabled':False,'daily_limit':3,
+            'planning_enabled':False,'planning_paused':False,
             'active_start':'09:00','active_end':'22:00'})
         self.assertEqual(json.loads(self.manager.path.read_text()),self.manager.flags)
         self.assertIsNone(self.app.state.qqbot);self.assertIsNone(self.manager.runtime)

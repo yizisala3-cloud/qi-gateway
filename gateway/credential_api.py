@@ -1,7 +1,7 @@
 """配置页密钥元数据与按项查看 API（§5.3 / §8.3 / §9.4，TASK-01）。
 
 * 白名单固定（服务端定义，客户端不能提交任意环境变量名）：模型 API Key
-  与既有插件 / MCP / 待办 Token。Supabase secret / service_role / 过渡
+  与 MCP / 待办 Token。Supabase secret / service_role / 过渡
   Key、数据库密码、GATEWAY_KEY_REF_SECRET 标识秘密保持仅服务端使用，
   不进入查看白名单；``GATEWAY_TOKEN`` 是既有登录 / 调用凭证，不另建
   重复展示入口。
@@ -34,7 +34,7 @@ from .logging_events import compute_key_ref, key_ref_label, key_ref_ready, provi
 log = logging.getLogger("gateway.credential_api")
 
 _NO_STORE = {"Cache-Control": "no-store"}
-_MODEL_PURPOSE = {"upstream": "chat", "analysis": "analysis", "continuity": "continuity",
+_MODEL_PURPOSE = {"upstream": "chat", "continuity": "continuity",
                   "rumination": "rumination", "qq": "qq", "sky": "sky"}
 
 
@@ -70,7 +70,7 @@ _CREDENTIAL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "analysis",
-        "role": "记忆提取与分析",
+        "role": "记忆向量服务",
         "key_envs": ("ANALYSIS_API_KEY",),
         "provider_env": "ANALYSIS_BASE_URL",
     },
@@ -88,12 +88,6 @@ _CREDENTIAL_SPECS: tuple[dict[str, Any], ...] = (
         "key_envs": ("RUMINATION_API_KEY", "CONTINUITY_API_KEY"),
         "provider_env": "RUMINATION_BASE_URL",
         "provider_fallback_env": "CONTINUITY_BASE_URL",
-    },
-    {
-        "id": "memory_plugin",
-        "role": "记忆插件（request_memory）",
-        "key_envs": ("MEMORY_PLUGIN_TOKEN",),
-        "provider_env": None,
     },
     {
         "id": "mcp_memory",

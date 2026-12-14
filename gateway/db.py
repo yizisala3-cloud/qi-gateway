@@ -57,7 +57,7 @@ def get_client():
         return None
 
     try:
-        from supabase import create_client
+        from .supabase_transport import SupabaseHTTP11Client
     except Exception as exc:
         _client_mode = "unavailable"
         _client_error = type(exc).__name__
@@ -67,7 +67,7 @@ def get_client():
     failures = []
     for mode, key in candidates:
         try:
-            candidate = create_client(cfg.SUPABASE_URL, key)
+            candidate = SupabaseHTTP11Client.create(cfg.SUPABASE_URL, key)
             _probe_client(candidate)
             _client = candidate
             _client_mode = mode

@@ -12,7 +12,7 @@ from gateway.qqbot import QQRuntime
 from gateway.qqbot_config import QQConfig
 from gateway.qqbot_store import QQStore
 from gateway.qqbot_transport import NotSubmitted
-from tests.test_qqbot import Clock, Model, Transport, event
+from tests.test_qqbot import Clock, Model, Transport, event, wait_until
 from tests.test_qqbot_transport import Socket
 
 
@@ -176,7 +176,7 @@ class EligibilityTests(unittest.IsolatedAsyncioTestCase):
         task=await self.queued_greeting();self.runtime.transport=connection
         socket=Socket();connection.socket=socket;connection.verified=connection.online=True;connection.last_seen=self.clock()
         await connection.write_lock.acquire()
-        sending=asyncio.create_task(self.runtime.send_once());await asyncio.sleep(0)
+        sending=asyncio.create_task(self.runtime.send_once());await wait_until(lambda: self.old_task(task)['status']=='in_flight')
         self.assertEqual(self.old_task(task)['status'],'in_flight')
         try:
             await change()

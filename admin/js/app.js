@@ -1,15 +1,15 @@
 // app.js - shell: login, sidebar, routing, theme, mobile drawers
-import { NAV, ROUTE_INDEX } from './routes.js?v=20261027-note-latency-r3';
-import { loading, errorBlock, icon, esc } from './ui.js?v=20261027-note-latency-r3';
-import { gw, getToken, setToken, clearToken } from './api.js?v=20261027-note-latency-r3';
-import { initHeaderDivider } from './lib/header_divider.js?v=20261027-note-latency-r3';
-import { initRetroSelects } from './lib/retro_select.js?v=20261027-note-latency-r3';
-import { initRetroTooltips } from './lib/retro_tooltip.js?v=20261027-note-latency-r3';
-import { initHelpNotes } from './lib/help_notes.js?v=20261027-note-latency-r3';
-import { initScrollbars } from './lib/scrollbars.js?v=20261027-note-latency-r3';
+import { NAV, ROUTE_INDEX } from './routes.js?v=20261029-qq-planning-r2';
+import { loading, errorBlock, icon, esc } from './ui.js?v=20261029-qq-planning-r2';
+import { gw, getToken, setToken, clearToken } from './api.js?v=20261029-qq-planning-r2';
+import { initHeaderDivider } from './lib/header_divider.js?v=20261029-qq-planning-r2';
+import { initRetroSelects } from './lib/retro_select.js?v=20261029-qq-planning-r2';
+import { initRetroTooltips } from './lib/retro_tooltip.js?v=20261029-qq-planning-r2';
+import { initHelpNotes } from './lib/help_notes.js?v=20261106-help-inline-r1';
+import { initScrollbars } from './lib/scrollbars.js?v=20261029-qq-planning-r2';
 
 const DEFAULT_ROUTE = 'planning';
-const ASSET_VERSION = '20261027-note-latency-r3';
+const ASSET_VERSION = '20261029-qq-planning-r2';
 const PERSONA_ASSET_VERSION = '20261028-persona-fixes-r1';
 
 function applyTheme(t) {
@@ -108,7 +108,10 @@ async function route() {
   try { currentMod?.unmount?.(); } catch {}
   currentMod = null;
   try {
-    const pageVersion = key === 'persona' ? PERSONA_ASSET_VERSION : ASSET_VERSION;
+    const pageVersion = key === 'persona' ? PERSONA_ASSET_VERSION
+      : key === 'planning' ? '20261112-goals-r12'
+      : key === 'config' ? '20261110-memory-mcp-r1'
+      : key === 'memories' ? '20261029-paper-r1' : ASSET_VERSION;
     const mod = (await import(`./pages/${key}.js?v=${pageVersion}`)).default;
     if (seq !== routeSeq) return;
     currentMod = mod;
@@ -117,6 +120,7 @@ async function route() {
     wrap.className = 'fade-in';
     root.appendChild(wrap);
     await mod.mount(wrap, params);
+    if (seq === routeSeq) document.dispatchEvent(new CustomEvent('qi-page-ready', { detail: { key } }));
   } catch (e) {
     if (seq !== routeSeq) return;
     if (isUnauthorized(e)) {

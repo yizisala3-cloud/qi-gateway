@@ -1,6 +1,6 @@
 // One server-owned provider library, reused by every purpose configuration entry.
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
-import { modal, toast, icon, tag, loading, errorBlock } from '../ui.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
+import { modal, toast, icon, tag, loading, errorBlock } from '../ui.js?v=20261029-qq-planning-r2';
 
 const API = '/admin/api/model-config';
 let pendingSaves = 0, uncertainSave = false;
@@ -37,7 +37,7 @@ export function createModelSettings(host, { isCurrent = () => true, onSaved = ()
   }
 
   function renderPurposes() {
-    return `<p class="muted text-sm">各用途独立选择，共用供应商库。保存后用于后续调用。</p>
+    return `<p class="muted text-sm" data-help-note="用途配置">各用途独立选择，共用供应商库。保存后用于后续调用。</p>
       <div class="model-config-list">${data.purposes.map(p => `<div class="model-config-row">
         <div class="model-config-main"><strong>${esc(p.name)}</strong><div class="model-config-summary">${detail(p.current)}</div><div class="muted text-sm model-config-url">${esc(p.current.base_url || '未配置 API 地址')}</div>${p.current.error ? `<div class="model-config-error">${esc(p.current.error)}</div>` : ''}</div>
         <div class="model-config-actions">${tag(p.current.available === false ? '配置失效' : p.current.configured ? '已配置' : '未配置', p.current.configured ? 'green' : 'red')}<button class="btn btn-secondary btn-sm" data-model-purpose="${esc(p.id)}">调整配置</button></div></div>`).join('')}</div>
@@ -46,7 +46,7 @@ export function createModelSettings(host, { isCurrent = () => true, onSaved = ()
   }
 
   function renderProviders() {
-    return `<p class="muted text-sm">添加一次，各用途均可选择。现有服务配置保留为只读来源。</p><div class="model-config-list">${data.providers.map(p => `<div class="model-config-row">
+    return `<p class="muted text-sm" data-help-note="供应商库">添加一次，各用途均可选择。现有服务配置保留为只读来源。</p><div class="model-config-list">${data.providers.map(p => `<div class="model-config-row">
       <div class="model-config-main"><strong>${esc(p.name)}</strong><div class="model-config-summary">${esc(p.base_url)}</div><div class="muted text-sm">${p.keys.map(k => `${esc(k.name)} ${esc(k.label)}`).join(' · ')}<br>${p.models.map(esc).join(' · ')}</div></div>
       <div class="model-config-actions">${p.readonly ? tag('现有配置', 'muted') : `<button class="btn btn-secondary btn-sm" data-model-edit="${esc(p.id)}">编辑</button>`}</div></div>`).join('') || '<p class="muted">暂无供应商，请先添加。</p>'}</div>`;
   }
@@ -189,7 +189,7 @@ export function createModelSettings(host, { isCurrent = () => true, onSaved = ()
       <div class="field"><label>供应商名称<input type="text" data-provider-name maxlength="120" value="${esc(provider?.name || '')}" autocomplete="off"></label></div>
       <div class="field"><label>API 地址<input type="text" data-provider-url value="${esc(provider?.base_url || '')}" placeholder="https://api.example.com/v1" autocomplete="off"></label></div>
       <div class="field" role="group" aria-label="模型名称"><label>模型名称</label><div data-provider-models></div><button type="button" class="btn btn-secondary btn-sm" data-provider-add-model>添加模型</button></div>
-      <div class="field"><label>API Keys</label><div data-provider-keys></div><button class="btn btn-secondary btn-sm" data-provider-add-key>添加 Key</button><p class="muted text-sm">已有 Key 留空保留；填写新值后替换。正在使用的 Key 和模型不能移除。</p></div>
+      <div class="field"><label>API Keys</label><div data-provider-keys></div><button class="btn btn-secondary btn-sm" data-provider-add-key>添加 Key</button><p class="muted text-sm" data-help-note="API Key 填写规则">已有 Key 留空保留；填写新值后替换。正在使用的 Key 和模型不能移除。</p></div>
       <div class="model-config-error" data-model-error role="alert"></div></div>`,
       footer: '<button class="btn btn-secondary" data-model-cancel>取消</button><button class="btn btn-primary" data-model-save>保存供应商</button>' });
     const models = entry.root.querySelector('[data-provider-models]');

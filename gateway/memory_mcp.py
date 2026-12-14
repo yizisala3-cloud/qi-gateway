@@ -215,7 +215,6 @@ async def _submit_typed_memory(
             create_memory_request,
             payload,
             "",
-            source="mcp_memory",
             assistant_id=_assistant_id(),
         )
     except MemoryRequestError as exc:

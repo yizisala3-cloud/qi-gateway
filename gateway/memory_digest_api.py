@@ -1,4 +1,4 @@
-"""Token-protected control plane for memory digest preview and execution."""
+"""Token-protected control plane for continuity and rumination preview and execution."""
 from __future__ import annotations
 
 import asyncio
@@ -18,12 +18,6 @@ from .memory_continuity import (
     skip_blocked_continuity_batch,
 )
 from .memory_continuity_shadow import ShadowPreviewError, run_shadow_preview
-from .memory_extract import (
-    DigestPipelineError,
-    get_digest_status,
-    list_digest_runs,
-    run_memory_digest,
-)
 from .memory_rumination import (
     RuminationPipelineError,
     get_rumination_status,
@@ -43,65 +37,6 @@ def _authorized(request: Request) -> bool:
 
 def _error(message: str, status: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
-
-
-async def digest_status(request: Request):
-    if not _authorized(request):
-        return _error("unauthorized", 401)
-    try:
-        result = await asyncio.to_thread(get_digest_status)
-        return JSONResponse(result)
-    except Exception as exc:
-        # BUG-26：意外异常原文不回传（详情进脱敏日志链），固定安全摘要。
-        log.exception("Failed to read digest status")
-        return _error("总结状态读取失败：服务暂时出现异常，请稍后重试", 500)
-
-
-async def digest_runs(request: Request):
-    if not _authorized(request):
-        return _error("unauthorized", 401)
-    try:
-        limit = max(1, min(100, int(request.query_params.get("limit", "30"))))
-        result = await asyncio.to_thread(list_digest_runs, limit)
-        return JSONResponse({"data": result})
-    except Exception as exc:
-        log.exception("Failed to read digest runs")
-        return _error("总结运行记录读取失败：服务暂时出现异常，请稍后重试", 500)
-
-
-async def _run_digest(request: Request, trigger: str, mode: str):
-    if not _authorized(request):
-        return _error("unauthorized", 401)
-    try:
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        max_messages = body.get("max_messages") if isinstance(body, dict) else None
-        if max_messages is not None:
-            max_messages = max(1, min(100, int(max_messages)))
-        result = await asyncio.to_thread(run_memory_digest, trigger, mode, max_messages)
-        return JSONResponse(result)
-    except ValueError as exc:
-        return _error(str(exc), 400)
-    except DigestPipelineError as exc:
-        status = 503 if exc.code == "analysis_not_configured" else 422
-        return JSONResponse(
-            # BUG-26：管线错误文本出口清洗（保留错误码与协议）。
-            {"error": scrub_error_text(str(exc), 500), "error_code": exc.code},
-            status_code=status,
-        )
-    except Exception as exc:
-        log.exception("Memory digest request failed")
-        return _error("总结执行失败：服务暂时出现异常，请稍后重试", 500)
-
-
-async def digest_preview(request: Request):
-    return await _run_digest(request, "manual_preview", "preview")
-
-
-async def digest_execute(request: Request):
-    return await _run_digest(request, "manual_execute", "execute")
 
 
 async def continuity_shadow_preview(request: Request):
@@ -240,10 +175,6 @@ async def rumination_execute(request: Request):
 
 
 memory_digest_routes = [
-    Route("/admin/api/memory-digest/status", digest_status, methods=["GET"]),
-    Route("/admin/api/memory-digest/runs", digest_runs, methods=["GET"]),
-    Route("/admin/api/memory-digest/preview", digest_preview, methods=["POST"]),
-    Route("/admin/api/memory-digest/execute", digest_execute, methods=["POST"]),
     Route(
         "/admin/api/memory-continuity/shadow-preview",
         continuity_shadow_preview,

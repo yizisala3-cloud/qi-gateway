@@ -50,6 +50,7 @@ const server = http.createServer(async (req, res) => {
           : { json: { data: responseMode === 'empty' ? [] : rows } });
       } else await route.fulfill({ json: { data: [], count: 0 } });
     });
+    await page.route('**/admin/api/auth', route => route.fulfill({ json: { authenticated: true } }));
     await page.goto(base + '#/memories?view=recall');
     await page.locator('#recall-list .mem-card').first().waitFor();
     assert.equal(await page.locator('#recall-list .mem-card').count(), 20);

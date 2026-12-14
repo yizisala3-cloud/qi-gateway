@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import planning, planning_goals, planning_detail_edit, planning_commands, planning_notes
+from . import planning_summaries
 from .config import cfg
 
 log = logging.getLogger("gateway.planning_api")
@@ -293,16 +294,61 @@ async def goal_progress(request: Request) -> JSONResponse:
                                 idempotency_key=request.headers.get("Idempotency-Key"))
 
 
+async def goal_note_dates(request: Request) -> JSONResponse:
+    return await _dispatch(request, planning_goals.note_dates, request.path_params["goal_id"])
+
+
+async def goal_daily_history(request: Request) -> JSONResponse:
+    return await _dispatch(request, planning_goals.daily_history, request.path_params["goal_id"],
+                           request.query_params.get("before"))
+
+
+async def goal_note_entry(request: Request) -> JSONResponse:
+    args = request.path_params["goal_id"], request.path_params["day"]
+    if request.method == "PUT":
+        return await _dispatch_json(request, planning_goals.save_note, *args)
+    return await _dispatch(request, planning_goals.get_note, *args)
+
+
+async def task_goal_detail(request: Request) -> JSONResponse:
+    return await _dispatch(request, planning_goals.task_goal_detail, request.path_params["task_id"],
+                           request.query_params.get("occurrence_id"))
+
+
+async def summaries(request: Request) -> JSONResponse:
+    return await _dispatch(request, planning_summaries.list_entries,
+                           request.query_params.get("kind", "day"), request.query_params.get("before"))
+
+
+async def summary_entry(request: Request) -> JSONResponse:
+    args = request.path_params["kind"], request.path_params["day"]
+    if request.method == "PUT":
+        return await _dispatch_json(request, planning_summaries.save_entry, *args)
+    return await _dispatch(request, planning_summaries.get_entry, *args)
+
+
+async def summary_context(request: Request) -> JSONResponse:
+    return await _dispatch(request, planning_summaries.get_context,
+                           request.path_params["kind"], request.path_params["day"])
+
+
 planning_api_routes = [
+    Route("/admin/api/planning/summaries", summaries, methods=["GET"]),
+    Route("/admin/api/planning/summaries/{kind}/{day}", summary_entry, methods=["GET", "PUT"]),
+    Route("/admin/api/planning/summaries/{kind}/{day}/context", summary_context, methods=["GET"]),
     Route("/admin/api/planning/goals", goals_collection, methods=["GET", "POST"]),
     Route("/admin/api/planning/goals/candidates", goal_candidates, methods=["GET"]),
     Route("/admin/api/planning/goals/{goal_id:int}", goal_item, methods=["GET", "PATCH", "DELETE"]),
     Route("/admin/api/planning/goals/{goal_id:int}/link", goal_link, methods=["POST"]),
     Route("/admin/api/planning/goals/{goal_id:int}/progress", goal_progress, methods=["POST"]),
+    Route("/admin/api/planning/goals/{goal_id:int}/daily-history", goal_daily_history, methods=["GET"]),
+    Route("/admin/api/planning/goals/{goal_id:int}/notes", goal_note_dates, methods=["GET"]),
+    Route("/admin/api/planning/goals/{goal_id:int}/notes/{day}", goal_note_entry, methods=["GET", "PUT"]),
     Route("/admin/api/planning/cycle", cycle_settings, methods=["GET", "PATCH"]),
     Route("/admin/api/planning/today", today, methods=["GET"]),
     Route("/admin/api/planning/tasks", tasks_collection, methods=["GET", "POST"]),
     Route("/admin/api/planning/tasks/{task_id:int}", task_item, methods=["GET", "PATCH"]),
+    Route("/admin/api/planning/tasks/{task_id:int}/goal-detail", task_goal_detail, methods=["GET"]),
     Route("/admin/api/planning/tasks/{task_id:int}/detail-edit", task_detail_edit, methods=["GET", "POST"]),
     Route("/admin/api/planning/tasks/{task_id:int}/note", task_note, methods=["GET", "POST"]),
     Route("/admin/api/planning/tasks/{task_id:int}/complete-early", task_complete_early, methods=["POST"]),

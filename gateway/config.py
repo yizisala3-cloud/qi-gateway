@@ -38,7 +38,7 @@ class Config:
     # Transitional fallback for existing deployments. This may be a publishable key.
     SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
     UPSTREAM_READ_TIMEOUT: float = float(os.getenv("UPSTREAM_READ_TIMEOUT", "180"))
-    # 记忆检索与旧版自动总结（硅基流动）：普通记忆提取与 embedding。
+    # 记忆向量服务。ANALYSIS_MODEL 保留用于共享校验及旧供应商绑定兼容。
     ANALYSIS_BASE_URL: str = os.getenv("ANALYSIS_BASE_URL", "https://api.siliconflow.cn/v1")
     ANALYSIS_API_KEY: str = os.getenv("ANALYSIS_API_KEY", "")
     ANALYSIS_MODEL: str = os.getenv("ANALYSIS_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -49,31 +49,25 @@ class Config:
     CONTINUITY_MODEL: str = os.getenv("CONTINUITY_MODEL", "")
     # 连续感文本提取最大输出 token 数。推理模型需要足够预算完成 reasoning 和
     # JSON 输出；允许 1024-120000，越界按边界处理。默认 8192。只作用于连续感
-    # 提取，不影响旧版自动总结、普通聊天上游和 embedding。
+    # 提取，不影响普通聊天上游和 embedding。
     CONTINUITY_MAX_TOKENS: int = _clamped_env_int("CONTINUITY_MAX_TOKENS", 8192, 1024, 120000)
     # 反刍连续感路径的独立提取模型。留空时回退复用 CONTINUITY_*；两者都为空
     # 表示反刍未配置。提示词、游标与运行记录始终独立于连续感快速路径。
     RUMINATION_BASE_URL: str = os.getenv("RUMINATION_BASE_URL", "")
     RUMINATION_API_KEY: str = os.getenv("RUMINATION_API_KEY", "")
     RUMINATION_MODEL: str = os.getenv("RUMINATION_MODEL", "")
-    # 反刍文本提取最大输出 token 数。允许 1024-120000，越界按边界处理；默认 8192。
-    RUMINATION_MAX_TOKENS: int = _clamped_env_int("RUMINATION_MAX_TOKENS", 8192, 1024, 120000)
+    # 反刍文本提取最大输出 token 数。允许 1024-120000，越界按边界处理；默认 100000。
+    RUMINATION_MAX_TOKENS: int = _clamped_env_int("RUMINATION_MAX_TOKENS", 100000, 1024, 120000)
     # 反刍每日调度小时（Asia/Shanghai，0-23），默认 6 点。
     RUMINATION_DAILY_HOUR: int = max(0, min(23, int(os.getenv("RUMINATION_DAILY_HOUR", "6"))))
-    # 记忆总结。assistant_id 留空时从 chat_messages 最新有效记录自动发现。
+    # MCP 必填。记忆总结留空时从 chat_messages 最新有效记录自动发现。
     MEMORY_ASSISTANT_ID: str = os.getenv("MEMORY_ASSISTANT_ID", "")
     # 聊天检索冷却：分钟，0 关闭；用户资料 / 互动规则始终豁免。
     # 启动时读取，聊天不为此新增数据库查询。
     MEMORY_RECALL_COOLDOWN_MINUTES: int = _clamped_env_int(
         "MEMORY_RECALL_COOLDOWN_MINUTES", 60, 0, 10080
     )
-    MEMORY_DIGEST_MAX_MESSAGES: int = int(os.getenv("MEMORY_DIGEST_MAX_MESSAGES", "60"))
-    MEMORY_DIGEST_MAX_CHARS: int = int(os.getenv("MEMORY_DIGEST_MAX_CHARS", "12000"))
-    # OrangeChat request_memory tool. Keep this token separate from gateway and
-    # Supabase credentials so plugin access can be revoked independently.
-    MEMORY_PLUGIN_TOKEN: str = os.getenv("MEMORY_PLUGIN_TOKEN", "")
-    # Remote MCP uses a separate bearer token and never shares the legacy
-    # OrangeChat compatibility credential.
+    # Remote MCP uses a dedicated bearer token.
     MCP_MEMORY_TOKEN: str = os.getenv("MCP_MEMORY_TOKEN", "")
     MEMORY_REQUEST_RATE_LIMIT: int = int(os.getenv("MEMORY_REQUEST_RATE_LIMIT", "6"))
     # OrangeChat todo tools. This token is independent from every other token.

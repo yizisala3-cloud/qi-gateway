@@ -26,7 +26,7 @@ if importlib.util.find_spec("httpx") is None:
 
 from gateway.config import _clamped_env_int, cfg
 from gateway.memory_continuity_shadow import ShadowPreviewError, extract_continuity_candidates
-from gateway.memory_extract import EMBEDDING_MODEL, _extract_memories, _get_embedding_sync
+from gateway.memory_extract import EMBEDDING_MODEL, _get_embedding_sync
 
 SHADOW = "gateway.memory_continuity_shadow"
 EXTRACT = "gateway.memory_extract"
@@ -171,26 +171,9 @@ class ContinuityRequestBudgetTests(unittest.TestCase):
         self.assertEqual(body["messages"][0]["role"], "system")
 
 
-class LegacyPipelineUnchangedTests(unittest.TestCase):
-    """The budget must not leak into legacy extraction or embedding."""
+class IndependentEmbeddingBudgetTests(unittest.TestCase):
+    """The text extraction budget must not leak into embedding."""
 
-    def test_legacy_extraction_keeps_max_tokens_1200(self):
-        http = _CapturingHttpClient(_HttpResponse({
-            "choices": [{"message": {"content": '{"memories":[]}'}}],
-        }))
-        patches = [patch.object(cfg, name, value) for name, value in ANALYSIS_ENV.items()]
-        patches.append(patch.object(cfg, "CONTINUITY_MAX_TOKENS", 4096))
-        entered = _apply(patches)
-        try:
-            with patch(f"{EXTRACT}.httpx.Client", http):
-                _extract_memories("对话内容")
-        finally:
-            _exit_all(entered)
-
-        self.assertEqual(len(http.calls), 1)
-        call = http.calls[0]
-        self.assertEqual(call["url"], "https://analysis.example/v1/chat/completions")
-        self.assertEqual(call["json"]["max_tokens"], 1200)
 
     def test_embedding_still_uses_analysis_without_max_tokens(self):
         http = _CapturingHttpClient(_HttpResponse({

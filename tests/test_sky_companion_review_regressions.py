@@ -84,7 +84,7 @@ def test_preview_or_rejected_reply_is_not_saved_as_delivered_chat(config, monkey
     for key in list(os.environ):
         if key.startswith(("SUPABASE_", "UPSTREAM_", "ANALYSIS_", "CONTINUITY_",
                            "RUMINATION_", "QQBOT_")) or key in {
-            "GATEWAY_TOKEN", "MCP_MEMORY_TOKEN", "MEMORY_PLUGIN_TOKEN",
+            "GATEWAY_TOKEN", "MCP_MEMORY_TOKEN",
             "TODO_PLUGIN_TOKEN", "MEMORY_ASSISTANT_ID",
         }:
             monkeypatch.delenv(key, raising=False)

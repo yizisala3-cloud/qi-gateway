@@ -1,9 +1,7 @@
-"""Validation and persistence for AI-initiated memory applications.
+"""Validation and persistence for MCP memory applications.
 
-The OrangeChat plugin never receives a Supabase server key. It submits a
-request to the gateway, which stores a pending application through an atomic
-database function. `chat_messages` is only read when an optional source ID is
-provided and is never modified here.
+The gateway uses an atomic database function to store each application or
+write it directly. `chat_messages` is read only to verify an optional source ID.
 """
 from __future__ import annotations
 
@@ -30,6 +28,7 @@ MAX_IDENTIFIER_LENGTH = 160
 MAX_MEMORY_KEY_LENGTH = 120
 MAX_TAGS = 5
 MAX_TAG_LENGTH = 24
+MCP_REVIEWER = "mcp_ai"
 
 
 class MemoryRequestError(RuntimeError):
@@ -409,11 +408,8 @@ def create_memory_request(
     payload: Any,
     idempotency_key: str = "",
     *,
-    source: str = "orangechat_plugin",
     assistant_id: str | None = None,
 ) -> dict[str, Any]:
-    if source not in {"orangechat_plugin", "mcp_memory"}:
-        raise MemoryRequestError("invalid_source", "unsupported memory request source")
     if assistant_id is not None:
         if not isinstance(payload, dict):
             raise MemoryRequestError("invalid_payload", "JSON body must be an object")
@@ -454,7 +450,7 @@ def create_memory_request(
         "p_continuity_type": request_data["continuity_type"], "p_thread_state": request_data["thread_state"],
         "p_continuity_schema_version": request_data["continuity_schema_version"], "p_continuity_data": request_data["continuity_data"],
         "p_source_type": request_data["source_type"],
-        "p_source": source,
+        "p_source": "mcp_memory",
         "p_recall_scene": request_data["recall_scene"],
         "p_recall_tags": request_data["recall_tags"],
     }
@@ -472,7 +468,7 @@ def create_memory_request(
             )
     if automatic and direct_writable:
         rpc_name = "write_memory_direct_v1"
-        rpc_payload["p_reviewed_by"] = "orangechat_ai"
+        rpc_payload["p_reviewed_by"] = MCP_REVIEWER
         rpc_payload["p_recall_embedding"] = recall_embedding
     else:
         rpc_name = "create_memory_request_v4"

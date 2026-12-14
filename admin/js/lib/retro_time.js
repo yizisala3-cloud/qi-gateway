@@ -1,6 +1,6 @@
 // Shared paper calendar and time picker. Hidden values retain the caller's id/value
 // and input-event contract; memory continues to normalize/preserve timestamps itself.
-import { esc, icon, registerFloatingSurface } from '../ui.js?v=20261027-note-latency-r3';
+import { esc, icon, registerFloatingSurface } from '../ui.js?v=20261029-qq-planning-r2';
 
 let activeRetroTimePop = null;
 let sequence = 0;
@@ -10,7 +10,7 @@ const padYear = n => String(n).padStart(4, '0');
 const DATETIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
 const TIME = /^(\d{2}):(\d{2})(?::\d{2})?$/;
 
-function closeRetroTimePop(restoreFocus = false) {
+export function closeRetroTimePop(restoreFocus = false) {
   const pop = activeRetroTimePop;
   if (!pop) return;
   activeRetroTimePop = null;
@@ -238,24 +238,32 @@ function createRtpUnit(host, values, initial, label, onChange, closeSiblings) {
   };
 }
 
-export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align = 'left', clock = 'shanghai') {
+export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align = 'left', clock = 'shanghai', {
+  maxDate, todayDate,
+} = {}) {
   if (anchor.matches(':disabled') || input.matches(':disabled') || input.readOnly) return;
   closeRetroTimePop();
   const current = String(input.value || '');
   const nowText = nowLocalInput(clock);
   const now = nowText.match(DATETIME);
+  const calendarToday = todayDate || nowText.slice(0, 10);
+  const [todayYear, todayMonth, todayDay] = calendarToday.split('-').map(Number);
+  const allowed = (year, month, day) => year >= 1 && year <= 9999
+    && (!maxDate || dateText(year, month, day) <= maxDate);
+  const lastDay = (year, month) => maxDate?.slice(0, 7) === dateText(year, month, 1).slice(0, 7)
+    ? Number(maxDate.slice(8)) : daysInMonth(year, month);
   const showCalendar = mode === 'datetime' || mode === 'date';
   const showTimeRow = mode === 'datetime' || mode === 'time';
   const parsed = current.match(mode === 'date' ? /^(\d{4})-(\d{2})-(\d{2})$/ : mode === 'time' ? TIME : DATETIME);
   const state = {
-    year: Number(mode !== 'time' && parsed ? parsed[1] : now[1]),
-    month: Number(mode !== 'time' && parsed ? parsed[2] : now[2]),
+    year: mode !== 'time' && parsed ? Number(parsed[1]) : todayYear,
+    month: mode !== 'time' && parsed ? Number(parsed[2]) : todayMonth,
     day: mode !== 'time' && parsed ? Number(parsed[3]) : null,
     hour: mode === 'time' && parsed ? parsed[1] : mode === 'datetime' && parsed ? parsed[4] : now[4],
     minute: mode === 'time' && parsed ? parsed[2] : mode === 'datetime' && parsed ? parsed[5] : now[5],
   };
-  const view = { year: state.year, month: state.month, day: state.day || Number(now[3]) };
-  view.day = Math.min(view.day, daysInMonth(view.year, view.month));
+  const view = { year: state.year, month: state.month, day: state.day || todayDay };
+  view.day = Math.min(view.day, lastDay(view.year, view.month));
   const pop = document.createElement('div');
   pop.className = `retro-time-pop${mode === 'time' ? ' is-time-only' : ''}`;
   pop.id = `retro-time-pop-${++sequence}`;
@@ -304,6 +312,7 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
     units.push(createRtpUnit(pop.querySelector('[data-unit="minute"]'), Array.from({ length: 60 }, (_, m) => pad2(m)), state.minute, '分钟', v => { state.minute = v; }, closeUnits));
   }
   const grid = pop.querySelector('.retro-time-grid');
+  const monthStep = step => (step.endsWith('-') ? -1 : 1) * (step.startsWith('year') ? 12 : 1);
   const renderGrid = (focus = false) => {
     if (!showCalendar) return;
     pop.querySelector('.retro-time-title').textContent = `${view.year}年${view.month}月`;
@@ -329,13 +338,14 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
       button.type = 'button';
       button.textContent = String(day);
       button.dataset.day = String(day);
-      button.tabIndex = day === view.day ? 0 : -1;
+      button.disabled = !allowed(view.year, view.month, day);
+      button.tabIndex = !button.disabled && day === view.day ? 0 : -1;
       const selected = state.day === day && state.year === view.year && state.month === view.month;
       button.setAttribute('role', 'gridcell');
       button.setAttribute('aria-label', `${view.year}年${view.month}月${day}日`);
       button.setAttribute('aria-selected', String(selected));
       button.classList.toggle('is-selected', selected);
-      const today = dateText(view.year, view.month, day) === nowText.slice(0, 10);
+      const today = dateText(view.year, view.month, day) === calendarToday;
       button.classList.toggle('is-today', today);
       if (today) button.setAttribute('aria-current', 'date');
       button.addEventListener('click', () => {
@@ -344,13 +354,19 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
       });
       row.appendChild(button);
     }
+    if (maxDate) {
+      pop.querySelectorAll('[data-nav]').forEach(button => {
+        const next = calendarDate(view.year, view.month + monthStep(button.dataset.nav), 1);
+        button.disabled = !allowed(next.getUTCFullYear(), next.getUTCMonth() + 1, 1);
+      });
+    }
     if (focus) grid.querySelector(`[data-day="${view.day}"]`)?.focus({ preventScroll: true });
   };
   const moveMonth = amount => {
     const next = calendarDate(view.year, view.month + amount, 1);
-    if (next.getUTCFullYear() < 1 || next.getUTCFullYear() > 9999) return;
+    if (!allowed(next.getUTCFullYear(), next.getUTCMonth() + 1, 1)) return;
     view.year = next.getUTCFullYear(); view.month = next.getUTCMonth() + 1;
-    view.day = Math.min(view.day, daysInMonth(view.year, view.month));
+    view.day = Math.min(view.day, lastDay(view.year, view.month));
   };
   if (showCalendar) {
     renderGrid();
@@ -370,7 +386,7 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
       else return;
       if (delta !== undefined) {
         const next = calendarDate(view.year, view.month, day + delta);
-        if (next.getUTCFullYear() >= 1 && next.getUTCFullYear() <= 9999) {
+        if (allowed(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate())) {
           view.year = next.getUTCFullYear(); view.month = next.getUTCMonth() + 1; view.day = next.getUTCDate();
         }
       }
@@ -379,14 +395,14 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
       renderGrid(true);
     });
     pop.querySelectorAll('[data-nav]').forEach(button => button.addEventListener('click', () => {
-      const step = button.dataset.nav;
-      moveMonth((step.endsWith('-') ? -1 : 1) * (step.startsWith('year') ? 12 : 1));
+      moveMonth(monthStep(button.dataset.nav));
       renderGrid();
     }));
   }
   const setNow = () => {
     const value = nowLocalInput(clock).match(DATETIME);
-    state.year = Number(value[1]); state.month = Number(value[2]); state.day = Number(value[3]);
+    const day = mode === 'date' && todayDate ? todayDate.split('-') : value.slice(1, 4);
+    [state.year, state.month, state.day] = day.map(Number);
     state.hour = value[4]; state.minute = value[5];
     Object.assign(view, { year: state.year, month: state.month, day: state.day });
     renderGrid();
@@ -399,6 +415,7 @@ export function openRetroTimePop(anchor, input, apply, mode = 'datetime', align 
   pop.querySelector('[data-act="ok"]').addEventListener('click', () => {
     if (mode === 'time') { commit(`${state.hour}:${state.minute}`); return; }
     if (!state.day) { commit(''); return; }
+    if (!allowed(state.year, state.month, state.day)) return;
     const date = dateText(state.year, state.month, state.day);
     commit(mode === 'date' ? date : `${date}T${state.hour}:${state.minute}`);
   });

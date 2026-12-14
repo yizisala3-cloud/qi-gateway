@@ -27,6 +27,11 @@ def _conditional_lifecycle_update(client, occ: dict[str, Any], patch: dict[str, 
     以 409 拒绝。返回是否实际写入。"""
     query = client.table("planning_occurrence").update(patch).eq("id", occ["id"])
     query = query.eq("status", current_status)
+    if 'updated_at' in occ:
+        query = query.eq('updated_at', occ['updated_at']) if occ['updated_at'] else query.is_('updated_at', None)
+    for field in ('est_start','est_end','user_est_start_at','user_est_end_at'):
+        if field in occ:
+            query = query.eq(field,occ[field]) if occ[field] is not None else query.is_(field,None)
     for field in common.LIFECYCLE_FACT_FIELDS:
         query = query.is_(field, None)
     result = query.execute()
@@ -532,6 +537,13 @@ def _manual_estimate_patch(
     else:
         patch = common._estimate_patch(start, end, source="manual", fixed_source="manual")
         patch["nominal_start"] = common._iso(start)
+    if patch.get('estimated_time_source') == 'manual':
+        patch['user_est_start_at'] = common._iso(start) if payload.get('explicit_est_start', 'est_start' in payload) and start else occ.get('user_est_start_at')
+        patch['user_est_end_at'] = (common._iso(end) if payload.get('explicit_est_end', 'est_end' in payload) and end else
+            occ.get('user_est_end_at') if 'est_end' in payload else
+            None if 'est_start' in payload else occ.get('user_est_end_at'))
+    else:
+        patch.update(user_est_start_at=None, user_est_end_at=None)
     if "est_start" in payload and start is not None:
         original = date.fromisoformat(occ["schedule_date"])
         cycle = cycles._current_cycle(start).key

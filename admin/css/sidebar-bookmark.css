@@ -1,0 +1,21 @@
+/* Move the existing plaque as one bookmark; keep its original pixel mapping. */
+.sidebar-bookmark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  background: url('/admin/assets/nav-active-plaque-transparent-v3-olive.png') center / 100% 100% no-repeat;
+  pointer-events: none;
+  user-select: none;
+}
+.sidebar-nav[data-bookmark-ready] .nav-item,
+.sidebar-nav[data-bookmark-ready] .nav-group-title {
+  position: relative;
+  z-index: 1;
+}
+.sidebar-nav[data-bookmark-ready] .nav-item.active::before { content: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-nav[data-bookmark-ready] > .sidebar-bookmark {
+    transition: transform 460ms cubic-bezier(.22, .78, .24, 1), width 180ms ease, height 180ms ease;
+  }
+}

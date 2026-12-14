@@ -31,6 +31,11 @@ class OptimizationPostgresTests(unittest.TestCase):
 
     def setUp(self):
         self.conn.execute("set timezone='Asia/Shanghai'")
+        # Upgrade-replay tests deliberately reinstall an older implementation.
+        # Restore the loaded current function so following cases still exercise
+        # the complete migration chain rather than a previous test's downgrade.
+        definition = self.conn.execute("select pg_get_functiondef('public.planning_commit_detail_edit(jsonb,jsonb,jsonb,jsonb,uuid,jsonb,timestamptz)'::regprocedure)").fetchone()[0]
+        self.addCleanup(self.conn.execute, definition)
         if self._testMethodName.startswith('test_first_migration') or self._testMethodName == 'test_sql_editor_auto_rls_finishes_without_post_commit_temporary_table_error':
             # These cases deliberately reconstruct the pre-10.20 schema and
             # invalid legacy states. Later lifecycle triggers did not exist then.

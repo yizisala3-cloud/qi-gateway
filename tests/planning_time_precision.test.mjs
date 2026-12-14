@@ -56,6 +56,10 @@ for (const [method, prefix, ids] of [
       occurrence[keys[0]] = '2026-10-26T02:00:00Z';
       occurrence[keys[1]] = '2026-10-26T03:00:00Z';
     }
+    if (prefix === 'est') {
+      expected.explicit_est_start = action === 'start' || action === 'clear-start';
+      if (Object.hasOwn(expected, keys[1])) expected.explicit_est_end = action === 'end';
+    }
     if (action === 'retry') {
       fail = true; await root.querySelector('[data-ok]').onclick(); fail = false;
       assert.ok(root.isConnected, 'rejected save retains the same draft and baseline');

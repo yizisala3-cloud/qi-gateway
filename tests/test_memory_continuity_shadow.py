@@ -440,7 +440,6 @@ class ShadowBoundaryTests(unittest.TestCase):
             patch(f"{MODULE}._client", return_value=client),
             patch(f"{MODULE}._extract_shadow_candidates", return_value=[]),
             patch("gateway.memory_extract._get_embedding_sync") as embedding,
-            patch("gateway.memory_extract._get_cursor") as cursor,
             patch("gateway.memory_extract._claim_slot") as claim,
             patch("gateway.memory_extract._update_heartbeat") as heartbeat,
         ):
@@ -451,7 +450,6 @@ class ShadowBoundaryTests(unittest.TestCase):
         self.assertEqual(client.tables, ["chat_messages"])
         self.assertEqual(len(client.selects), 1)
         embedding.assert_not_called()
-        cursor.assert_not_called()
         claim.assert_not_called()
         heartbeat.assert_not_called()
 

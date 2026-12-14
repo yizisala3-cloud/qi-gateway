@@ -1,4 +1,4 @@
-// Local visual preview only: real admin assets, synthetic data, no .env or database.
+// Real admin assets, synthetic memory edits/archive in RAM only; no .env or database.
 const http = require('node:http');
 const { once } = require('node:events');
 const { server: baseServer } = require('./preview_planning.cjs');
@@ -83,6 +83,46 @@ function json(response, value, status = 200) {
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method !== 'GET' && url.pathname.startsWith('/admin/api/memory-requests/')) {
+      if (request.headers.authorization !== `Bearer ${TOKEN}`) return json(response, { error: '请使用本地预览令牌' }, 401);
+      return json(response, { error: '此预览不执行审核写入，仅支持合成记忆的编辑、归档与恢复。' }, 405);
+    }
+    if (url.pathname.startsWith('/admin/api/memories/')) {
+      if (request.headers.authorization !== `Bearer ${TOKEN}`) return json(response, { error: '请使用本地预览令牌' }, 401);
+      const match = url.pathname.match(/^\/admin\/api\/memories\/(\d+)\/(edit|archive|restore)$/);
+      if (!match || request.method !== 'POST') return json(response, { error: '本地测试仅支持编辑、归档与恢复现有合成记忆。' }, 405);
+      const memory = memories.find(row => row.id === Number(match[1]));
+      if (!memory) return json(response, { error: '测试记忆不存在' }, 404);
+      const action = match[2];
+      if (memory.superseded_by_memory_id || memory.verified !== 'verified') return json(response, { error: '此测试记录当前不可操作' }, 409);
+      if (action === 'edit') {
+        if (!memory.is_active) return json(response, { error: '请先恢复这条测试记忆' }, 409);
+        let payload;
+        try {
+          const chunks = [];
+          let bytes = 0;
+          for await (const chunk of request) {
+            bytes += chunk.length;
+            if (bytes > 32768) return json(response, { error: '测试请求过大' }, 413);
+            chunks.push(chunk);
+          }
+          payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch (error) {
+          return json(response, { error: `测试请求格式不正确：${error.message}` }, 400);
+        }
+        const allowed = new Set(['title', 'content', 'tags', 'importance', 'source_type', 'memory_time', 'time_precision',
+          'recall_scene', 'recall_tags', 'continuity_type', 'thread_state', 'continuity_data', 'evidence_message_ids']);
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !allowed.has(key))) {
+          return json(response, { error: '包含不支持的测试字段' }, 400);
+        }
+        if ('content' in payload && (typeof payload.content !== 'string' || payload.content.trim().length < 5 || payload.content.length > 3000)) {
+          return json(response, { error: '正文长度须为 5–3000 字' }, 400);
+        }
+        Object.assign(memory, payload);
+      } else if (action === 'archive') memory.is_active = false;
+      else { memory.is_active = true; memory.heat = 50; }
+      return json(response, { memory_id: memory.id, memory, preview: true });
+    }
     if (!url.pathname.startsWith('/admin/api/data/')) return await baseHandler(request, response);
     if (request.headers.authorization !== `Bearer ${TOKEN}`) return json(response, { error: '请使用本地预览令牌' }, 401);
     if (request.method !== 'GET') return json(response, { error: '此页面为本地视觉预览，测试记录仅供查看。' }, 405);
@@ -103,7 +143,8 @@ const server = http.createServer(async (request, response) => {
     }
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
     const limit = Math.min(150, Math.max(1, Number(url.searchParams.get('limit')) || 50));
-    return json(response, { data: rows.slice(offset, offset + limit) });
+    const data = rows.slice(offset, offset + limit);
+    return json(response, url.searchParams.get('with_count') === 'true' ? { data, count: rows.length } : { data });
   } catch (error) {
     process.stderr.write(JSON.stringify({ level: 'error', operation: 'memory_preview_request', route: request.url, stack: error.stack }) + '\n');
     if (!response.headersSent) return json(response, { error: '本地记忆预览读取失败' }, 500);

@@ -114,6 +114,7 @@ def emulate_planning_save_order_with_schedule(db, params):
 # 二次校验 / 窗口一致性。fake 只服务行为测试；原子性权威证明由 pgserver
 # 真 PostgreSQL 套件提供。
 ROUND_PATCH_TARGET_FIELDS = frozenset({
+    'user_est_start_at', 'user_est_end_at',
     "window_start_at", "window_end_at", "est_start", "est_end", "nominal_start",
     "estimated_time_source", "fixed_source", "schedule_managed", "is_fixed",
     "partial_note", "actual_start", "actual_end", "actual_minutes",
@@ -121,6 +122,7 @@ ROUND_PATCH_TARGET_FIELDS = frozenset({
     "display_cycle_date", "display_reason", "updated_at",
 })
 ROUND_PATCH_SIBLING_FIELDS = frozenset({
+    'user_est_start_at', 'user_est_end_at',
     "window_start_at", "window_end_at", "est_start", "est_end", "nominal_start",
     "estimated_time_source", "fixed_source", "schedule_managed", "is_fixed",
     "display_cycle_date", "display_reason", "updated_at",

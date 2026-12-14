@@ -288,11 +288,12 @@ dialogs.askEstimateTime('one'); await flush(); root = activeModal();
 assert.equal(root.querySelector('#planning-estimate-start').value, '2026-10-13T02:00');
 assert.equal(root.querySelector('#planning-estimate-end').value, '2026-10-13T03:00');
 await root.querySelector('[data-ok]').onclick();
-assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start, est_end: occurrence.est_end });
+assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start, est_end: occurrence.est_end,
+  explicit_est_start: false, explicit_est_end: false }, 'unchanged prefilled values do not invent user time provenance');
 dialogs.askEstimateTime('one'); await flush(); root = activeModal();
 root.querySelector('#planning-estimate-end')._applyRetroValue('', true);
 await root.querySelector('[data-ok]').onclick();
-assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start }, 'blank estimated end keeps server duration calculation');
+assert.deepEqual(requests.at(-1).body, { est_start: occurrence.est_start, explicit_est_start: false }, 'blank estimated end keeps server duration calculation');
 dialogs.askBackfill('one'); await flush(); root = activeModal();
 assert.equal(root.querySelector('#planning-backfill-start').value, '2026-10-13T01:00');
 assert.equal(root.querySelector('#planning-backfill-end').value, '2026-10-13T01:30');

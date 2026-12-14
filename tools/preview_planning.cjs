@@ -1,4 +1,4 @@
-// Local UI preview. Task creation/notes mutate synthetic in-memory data only;
+// Local UI preview. Task creation/notes/completion mutate synthetic in-memory data only;
 // never loads .env, connects to a database, or ships in Docker.
 const http = require('node:http');
 const { once } = require('node:events');
@@ -60,6 +60,7 @@ occurrences.push({ ...occurrences[1], id: 2002, status: 'completed',
   round_key: 'preview-previous-reading', note: '上次阅读的备注，后续修改时保留。',
   actual_minutes: 20, actual_logged_seconds: 1200 });
 const creationKeys = new Map();
+const completionKeys = new Map();
 const memoTags = ['工作', '生活', '读书', '灵感', '待整理'].map((name, index) => ({
   id: index + 1, name, position: index,
 }));
@@ -187,6 +188,42 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname.startsWith('/admin/api/planning/') || url.pathname.startsWith('/admin/api/memo/')) {
       if (request.headers.authorization !== `Bearer ${TOKEN}`) {
         return json(response, { error: '请使用本地预览令牌' }, 401);
+      }
+      const commandMatch = url.pathname.match(/^\/admin\/api\/planning\/occurrences\/(\d+)\/command$/);
+      if (commandMatch && request.method === 'POST') {
+        let payload;
+        try { payload = await payloadOf(request); }
+        catch (error) { return json(response, { error: error.message }, 400); }
+        if (payload.status !== 'completed' || typeof payload.request_key !== 'string' || !payload.request_key.trim()) {
+          return json(response, { error: '此预览仅支持带请求标识的完成操作' }, 400);
+        }
+        const identity = JSON.stringify([commandMatch[1], payload.status, payload.actual_logged_duration || '']);
+        const prior = completionKeys.get(payload.request_key);
+        if (prior) return prior.identity === identity ? json(response, prior.receipt)
+          : json(response, { error: '同一请求标识不能用于不同操作' }, 409);
+        const occurrence = occurrences.find(row => row.id === Number(commandMatch[1]));
+        if (!occurrence) return json(response, { error: '测试待办不存在' }, 404);
+        if (!['pending', 'in_progress', 'partial', 'deferred'].includes(occurrence.status)) {
+          return json(response, { error: '测试待办已经结束' }, 409);
+        }
+        const duration = payload.actual_logged_duration;
+        let seconds = null;
+        if (duration != null && duration !== '') {
+          const match = typeof duration === 'string' && duration.trim().match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
+          seconds = /^\d+$/.test(duration) ? Number(duration) * 60
+            : match && match[0] ? Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0) : NaN;
+          if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+            return json(response, { error: '测试耗时请填写分钟数或 1h30m 形式的正时长' }, 400);
+          }
+        }
+        const now = new Date().toISOString();
+        Object.assign(occurrence, { status: 'completed', actual_end: now, closed_at: now,
+          handled_at: now, updated_at: now, actual_logged_seconds: seconds,
+          actual_minutes: seconds == null ? null : seconds / 60,
+          actual_time_source: seconds == null ? null : 'user' });
+        const receipt = { occurrences: [structuredClone(occurrence)], preview: true };
+        completionKeys.set(payload.request_key, { identity, receipt });
+        return json(response, receipt);
       }
       const taskMatch = url.pathname.match(/^\/admin\/api\/planning\/tasks\/(\d+)$/);
       if (taskMatch) {

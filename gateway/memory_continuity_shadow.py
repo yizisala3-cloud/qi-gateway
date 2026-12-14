@@ -128,10 +128,6 @@ def _continuity_analysis_configured() -> bool:
     return model_config.configured("continuity")
 
 
-def _analysis_configured() -> bool:
-    return model_config.configured("analysis")
-
-
 def _client():
     client = get_client()
     if not client:

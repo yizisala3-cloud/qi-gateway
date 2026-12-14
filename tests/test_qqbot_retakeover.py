@@ -49,10 +49,7 @@ class RetakeoverStateChainTests(unittest.IsolatedAsyncioTestCase):
         self.clock.on_advance = lambda: bot.store.acquire(bot.owner, self.clock())
 
     async def renew_once(self, bot):
-        renewal = asyncio.create_task(bot._lease_loop())
-        await asyncio.sleep(0)
-        renewal.cancel()
-        await asyncio.gather(renewal, return_exceptions=True)
+        await bot.renew_once()
 
     async def renew_repeatedly(self, bot, count=3):
         before = bot.store.evaluation_state()

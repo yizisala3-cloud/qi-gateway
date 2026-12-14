@@ -21,7 +21,7 @@ from gateway.qqbot import QQRuntime
 from gateway.qqbot_config import QQConfig
 from gateway.qqbot_proactive import QQModelHTTPError, parse_retry_after
 from gateway.qqbot_settings import QQSettings, qqbot_settings_routes
-from tests.test_qqbot import Clock, Model, Transport, event
+from tests.test_qqbot import Clock, Model, Transport, event, wait_until
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
@@ -142,7 +142,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_for_new_input_does_not_count_or_restore_old_silent_streak(self):
         await self.prepare();self.model.wait=asyncio.Event()
-        pending=asyncio.create_task(self.runtime.proactive_once());await asyncio.sleep(0);await asyncio.sleep(0)
+        pending=asyncio.create_task(self.runtime.proactive_once());await wait_until(lambda: self.runtime.proactive_generation is not None)
         self.assertIsNotNone(self.runtime.proactive_generation)
         await self.runtime.ingest(event(2,'new message'));await pending
         state=self.runtime.evaluation_status()
@@ -225,7 +225,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     if isinstance(late,Exception):raise late
                     return late
             self.runtime.model.generate=ignore_cancel
-            pending=asyncio.create_task(self.runtime.proactive_once());await asyncio.sleep(0);await asyncio.sleep(0)
+            pending=asyncio.create_task(self.runtime.proactive_once());await wait_until(lambda: self.runtime.proactive_generation is not None)
             self.assertIsNotNone(self.runtime.proactive_generation)
             await self.runtime.ingest(event(mid,'changed topic'));await pending
             state=self.runtime.evaluation_status()

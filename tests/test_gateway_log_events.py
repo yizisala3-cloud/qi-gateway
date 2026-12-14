@@ -81,7 +81,6 @@ class ConfiguredSecretScrubTests(unittest.TestCase):
             "ANALYSIS_API_KEY": "analysis-key-value-1234567890",
             "CONTINUITY_API_KEY": "continuity-key-value-12345678",
             "RUMINATION_API_KEY": "rumination-key-value-123456789",
-            "MEMORY_PLUGIN_TOKEN": "memory-plugin-token-12345678",
             "MCP_MEMORY_TOKEN": "mcp-memory-token-1234567890",
             "TODO_PLUGIN_TOKEN": "todo-plugin-token-1234567890",
         }

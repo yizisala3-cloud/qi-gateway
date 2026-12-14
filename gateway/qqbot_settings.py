@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -40,10 +41,11 @@ class QQSettings:
         self.runtime = None
         self.lock = asyncio.Lock()
         self.closing = False
+        self.retention_task = None
         self.read_error = ''
         self.apply_error = ''
         self.source = 'environment'
-        self.flags = {'enabled':False,'proactive_enabled':False,'daily_limit':3,
+        self.flags = {'enabled':False,'proactive_enabled':False,'planning_enabled':False,'planning_paused':False,'daily_limit':3,
             'active_start':self.env.get('QQBOT_ACTIVE_START','').strip() or DEFAULT_ACTIVE_START,
             'active_end':self.env.get('QQBOT_ACTIVE_END','').strip() or DEFAULT_ACTIVE_END}
         try:
@@ -53,6 +55,7 @@ class QQSettings:
                 flags = json.loads(self.path.read_text(encoding='utf-8'))
                 if (not isinstance(flags,dict) or not {'enabled','proactive_enabled'} <= set(flags) <= set(self.flags)
                         or any(not isinstance(flags[key],bool) for key in ('enabled','proactive_enabled'))
+                        or any(type(flags[key]) is not bool for key in ('planning_enabled','planning_paused') if key in flags)
                         or (flags['proactive_enabled'] and not flags['enabled'])):
                     raise ValueError('invalid_settings_file')
                 flags['daily_limit'] = (_daily_limit(flags['daily_limit']) if 'daily_limit' in flags
@@ -72,10 +75,11 @@ class QQSettings:
 
     def config(self, flags):
         flags = {**self.flags,**flags}
-        return QQConfig.from_env({**self.env,'QQBOT_ENABLED':'true',
+        config = QQConfig.from_env({**self.env,'QQBOT_ENABLED':'true',
             'QQBOT_DAILY_LIMIT':str(flags['daily_limit']),
             'QQBOT_ACTIVE_START':flags['active_start'],'QQBOT_ACTIVE_END':flags['active_end'],
             'QQBOT_PROACTIVE_ENABLED':'true' if flags['proactive_enabled'] else 'false'})
+        return replace(config, planning_enabled=flags['planning_enabled'], planning_paused=flags['planning_paused'])
 
     def readiness(self, proactive=False):
         required = [('QQBOT_TOKEN','连接令牌'),('QQBOT_ACCOUNT_ID','机器人QQ号'),
@@ -108,6 +112,7 @@ class QQSettings:
             'running':running,'connected':bool(runtime_state.get('connected')),
             'owner_paused':bool(runtime_state.get('paused')),'silence_until':runtime_state.get('silence_until',0),
             'proactive_evaluation':self.runtime.evaluation_status() if running else None,
+            'planning_counter':self.runtime.planning.public_counter() if running and hasattr(self.runtime,'planning') else None,
             'error':self.read_error or self.apply_error or status_error}
 
     async def resume_evaluation(self, version):
@@ -117,7 +122,7 @@ class QQSettings:
             if not self.runtime or self.runtime.stopped or not self.flags['enabled']:
                 raise SettingsError('请先开启QQBot总开关后再恢复调用。',409)
             try:
-                self.runtime.resume_evaluation(version)
+                await asyncio.to_thread(self.runtime.resume_evaluation,version)
             except ValueError as exc:
                 raise SettingsError(str(exc),409) from exc
             except Exception as exc:
@@ -125,7 +130,7 @@ class QQSettings:
                     'module':'qqbot','operation':'proactive_resume','error_code':'proactive_resume_failed',
                     'message_zh':'QQ主动评估未能恢复，请检查本地存储后重试','outcome':'failed'}})
                 raise SettingsError('主动评估未能恢复，请检查本地存储后重试。') from exc
-            return self.snapshot()
+            return await asyncio.to_thread(self.snapshot)
 
     def _write(self, flags):
         self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -153,6 +158,32 @@ class QQSettings:
                 except Exception as exc:
                     self.apply_error = 'QQBot未能启动，请检查账号配置和本地存储。'
                     log.error('QQ开关启动应用失败 type=%s',type(exc).__name__,exc_info=exc)
+        if self.retention_task is None and not self.closing:
+            self.retention_task = asyncio.create_task(self._retention_loop())
+
+    async def cleanup_reminders(self, now=None):
+        from .qqbot_reminder_retention import cleanup_reminders
+        async with self.lock:
+            if self.closing or self.read_error or not self.readiness()[0]:
+                return
+            config = self.config(self.flags)
+            current_time = getattr(self.runtime,'now',time.time)() if now is None else now
+            job = asyncio.create_task(asyncio.to_thread(cleanup_reminders,config,current_time))
+            try:
+                await asyncio.shield(job)
+            except asyncio.CancelledError:
+                await job
+                raise
+
+    async def _retention_loop(self, interval=60):
+        while not self.closing:
+            try:
+                await self.cleanup_reminders()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception('QQ提醒历史清理失败，将在下轮重试')
+            await asyncio.sleep(interval)
 
     async def _stop(self):
         if self.runtime is None:
@@ -169,11 +200,14 @@ class QQSettings:
         if self.runtime is not None and self.runtime.stopped:
             await self._stop()
         if self.runtime is None:
-            runtime = self.runtime_factory(config,self.client)
+            runtime = await asyncio.to_thread(self.runtime_factory,config,self.client)
             self.runtime = runtime
             runtime.discard_proactive_on_activation = True
             try:
-                runtime.start()
+                if isinstance(runtime,QQRuntime):
+                    await runtime.start_async()
+                else:
+                    runtime.start()
             except Exception:
                 runtime.stopped = True
                 await self._stop()
@@ -183,13 +217,22 @@ class QQSettings:
             runtime = self.runtime
             if runtime.config == config and not self.apply_error:
                 return
+            planning = getattr(runtime, 'planning', None)
+            if planning is not None and any(getattr(runtime.config,key) != getattr(config,key)
+                    for key in ('planning_enabled','planning_paused','active_start','active_end','timezone')):
+                await asyncio.to_thread(planning.invalidate,
+                    clear_followups=runtime.config.planning_enabled and not config.planning_enabled)
+            if replace(runtime.config, planning_enabled=config.planning_enabled,
+                       planning_paused=config.planning_paused) == config:
+                runtime.config = config
+                return
             # Gate sending before any database operation; turning it on always
             # invalidates the old generation first, including delayed receipts.
             runtime.config = replace(runtime.config,proactive_enabled=False)
             if runtime.proactive_generation is not None:
                 runtime.proactive_generation.cancel()
             if runtime.leader:
-                runtime.store.invalidate_proactive('settings_changed')
+                await asyncio.to_thread(runtime.store.invalidate_proactive,'settings_changed')
             runtime.config = config
 
     async def save(self, payload):
@@ -197,6 +240,8 @@ class QQSettings:
             if self.closing or self.read_error:
                 raise SettingsError(self.read_error or '网关正在关闭，请稍后重试。')
             flags = {**self.flags,**payload}
+            if any(type(flags[key]) is not bool for key in ('enabled','proactive_enabled','planning_enabled','planning_paused')):
+                raise SettingsError('请提交布尔开关。',422)
             try:
                 _daily_limit(flags['daily_limit'])
                 active_time(flags['active_start'])
@@ -225,10 +270,14 @@ class QQSettings:
                 log.error('QQ开关运行切换失败 enabled=%s proactive=%s type=%s',flags['enabled'],flags['proactive_enabled'],type(exc).__name__,exc_info=exc)
                 raise SettingsError(self.apply_error) from exc
             self.apply_error = ''
-            return self.snapshot()
+            return await asyncio.to_thread(self.snapshot)
 
     async def shutdown(self):
         self.closing = True
+        if self.retention_task is not None:
+            self.retention_task.cancel()
+            await asyncio.gather(self.retention_task,return_exceptions=True)
+            self.retention_task = None
         async with self.lock:
             await self._stop()
 
@@ -246,15 +295,15 @@ async def settings_endpoint(request):
                 payload = await request.json()
             except (ValueError,UnicodeDecodeError):
                 raise SettingsError('请求正文必须为合法JSON。',400) from None
-            if (not isinstance(payload,dict) or not payload or not set(payload)<={'enabled','proactive_enabled','daily_limit','active_start','active_end'}
-                    or any(not isinstance(value,bool) for key,value in payload.items() if key in {'enabled','proactive_enabled'})
+            if (not isinstance(payload,dict) or not payload or not set(payload)<={'enabled','proactive_enabled','planning_enabled','planning_paused','daily_limit','active_start','active_end'}
+                    or any(not isinstance(value,bool) for key,value in payload.items() if key in {'enabled','proactive_enabled','planning_enabled','planning_paused'})
                     or any(not isinstance(value,str) for key,value in payload.items() if key in {'active_start','active_end'})
                     or ('daily_limit' in payload and type(payload['daily_limit']) is not int)):
                 raise SettingsError('请提交QQBot布尔开关、整数每日上限或HH:mm格式的发送时段。',400)
             data = await manager.save(payload)
         else:
             async with manager.lock:
-                data = manager.snapshot()
+                data = await asyncio.to_thread(manager.snapshot)
     except SettingsError as exc:
         return JSONResponse({'error':str(exc)},status_code=exc.status,headers={'Cache-Control':'no-store'})
     return JSONResponse(data,headers={'Cache-Control':'no-store'})

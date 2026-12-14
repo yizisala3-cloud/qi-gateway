@@ -54,10 +54,7 @@ class LeaseOutcomeTests(unittest.IsolatedAsyncioTestCase):
         self.transport.sent.clear()
 
     async def renew_once(self, bot=None):
-        renewal = asyncio.create_task((bot or self.bot)._lease_loop())
-        await asyncio.sleep(0)
-        renewal.cancel()
-        await asyncio.gather(renewal, return_exceptions=True)
+        await (bot or self.bot).renew_once()
 
     async def failures(self, count):
         async def failed(*args, **kwargs):

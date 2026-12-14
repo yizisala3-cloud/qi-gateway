@@ -82,10 +82,10 @@ class ContinuityMigrationContractTests(unittest.TestCase):
             r"table\(\"chat_messages\"\)[\s\S]{0,100}\.(?:insert|update|delete|upsert)\(",
         )
 
-    def test_legacy_run_history_is_filtered_from_continuity(self):
-        source = (ROOT / "gateway" / "memory_extract.py").read_text(encoding="utf-8")
-        self.assertIn('"pipeline": "legacy"', source)
-        self.assertIn('.eq("pipeline", "legacy")', source)
+    def test_active_run_history_filters_out_other_pipelines(self):
+        for module, pipeline in [("memory_continuity.py", "continuity"), ("memory_rumination.py", "rumination")]:
+            source = (ROOT / "gateway" / module).read_text(encoding="utf-8")
+            self.assertIn(f'.eq("pipeline", "{pipeline}")', source)
 
 
 class ContinuitySchedulerContractTests(unittest.TestCase):

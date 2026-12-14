@@ -1,4 +1,4 @@
-import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { gw } from '../api.js?v=20261029-qq-planning-r2';
 
 // Keep an uncertain command's identity across dialogs and page remounts.
 const attempts = new Map();

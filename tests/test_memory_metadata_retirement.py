@@ -498,41 +498,13 @@ class RuntimeRetirementTests(unittest.TestCase):
         self.assertEqual(len(parsed_legal), 1)
         self.assertEqual(parsed_legal[0]["source_type"], "quote")
 
-    def test_extract_pipeline_accepts_null_source_type(self):
-        from gateway.memory_extract import _parse_model_output
-
-        raw = json.dumps({"memories": [{
-            "content": "叶子和栖确认了网关上线时间。",
-            "continuity_type": "moment",
-            "continuity_data": {"scene": "窗口", "event": "确认", "moment_state": "standalone"},
-            "thread_state": None,
-            "update_mode": "append",
-            "memory_key": None,
-            "importance": 6,
-            "confidence": 0.9,
-            "evidence_message_ids": [12, 13],
-            "memory_time": None,
-            "time_precision": "unknown",
-        }]}, ensure_ascii=False)
-
-        parsed = _parse_model_output(raw, source_times={12: None, 13: None})
-        self.assertEqual(len(parsed), 1)
-        self.assertIsNone(parsed[0]["source_type"])
-
-        invalid = json.dumps({"memories": [{
-            "content": "叶子和栖确认了网关上线时间。",
-            "continuity_type": "moment",
-            "continuity_data": {"scene": "窗口", "event": "确认", "moment_state": "standalone"},
-            "source_type": "not_a_type",
-        }]}, ensure_ascii=False)
-        self.assertEqual(_parse_model_output(invalid, source_times={}), [])
 
     def test_continuity_prompt_and_output_schema_exclude_retired_fields(self):
         for token in RETIRED_CONTINUITY_GENERIC:
             with self.subTest(token=token):
                 self.assertNotRegex(SHADOW_SYSTEM_PROMPT, rf"\b{token}\b")
-        extract = (ROOT / "gateway" / "memory_extract.py").read_text(encoding="utf-8")
-        self.assertIn("EXTRACT_SYSTEM_PROMPT", extract)
+        extract = (ROOT / "gateway" / "memory_continuity_shadow.py").read_text(encoding="utf-8")
+        self.assertIn("SHADOW_SYSTEM_PROMPT", extract)
         for token in RETIRED_CONTINUITY_GENERIC:
             with self.subTest(token=token):
                 self.assertNotRegex(extract, rf'"{token}"')

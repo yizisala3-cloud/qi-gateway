@@ -3,13 +3,13 @@
 // 冲突就地调整 + 原子保存）与原实现一致。onSaved 在保存成功后回调（规划页
 // 重拉今日看板，配置页重载整页）；demoSettings 仅用于数据库未连接的本地
 // 预览——读取失败时以示例数据打开弹窗（保存会因库不可用自然报错）。
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
-import { modal, toast, errorBlock } from '../ui.js?v=20261027-note-latency-r3';
-import { createRetroTimeField } from './retro_time.js?v=20261027-note-latency-r3';
-import { fmtDue } from './planning_display.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
+import { modal, toast, errorBlock } from '../ui.js?v=20261029-qq-planning-r2';
+import { createRetroTimeField } from './retro_time.js?v=20261029-qq-planning-r2';
+import { fmtDue } from './planning_display.js?v=20261029-qq-planning-r2';
 import {
   mergeBoundaryAdjustments, rememberedAdjustment,
-} from './planning_adjustments.js?v=20261027-note-latency-r3';
+} from './planning_adjustments.js?v=20261029-qq-planning-r2';
 
 export async function openCycleSettings({ onSaved = null, demoSettings = null, initialBoundary = '' } = {}) {
   let settings;

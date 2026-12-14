@@ -53,7 +53,11 @@ class QQConfig:
     heartbeat_timeout: int = 90
     history_limit: int = 30
     export_timeout: int = 15
+    generation_seconds: int = 60
+    validation_seconds: int = 2
     proactive_enabled: bool = False
+    planning_enabled: bool = False
+    planning_paused: bool = False
     timezone: str = DEFAULT_TIMEZONE
     active_start: str = DEFAULT_ACTIVE_START
     active_end: str = DEFAULT_ACTIVE_END
@@ -108,6 +112,8 @@ class QQConfig:
                    heartbeat_timeout=_number(env,"QQBOT_HEARTBEAT_TIMEOUT",90,10,600),
                    history_limit=_number(env,"QQBOT_HISTORY_LIMIT",30,2,100),
                    export_timeout=_number(env,'QQBOT_EXPORT_TIMEOUT',15,1,120),
+                   generation_seconds=_number(env,'QQBOT_GENERATION_SECONDS',60,5,180),
+                   validation_seconds=_number(env,'QQBOT_VALIDATION_SECONDS',2,1,10),
                    check_seconds=_number(env,"QQBOT_CHECK_SECONDS",300,60,86400),
                    quiet_seconds=_number(env,"QQBOT_QUIET_SECONDS",1800,1,86400),
                    cooldown_seconds=_number(env,"QQBOT_COOLDOWN_SECONDS",3600,60,604800),

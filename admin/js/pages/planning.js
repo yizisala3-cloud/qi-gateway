@@ -1,30 +1,34 @@
 // pages/planning.js - 规划管理：四类型待办 + 时间排程 + 排列模式 + 浏览器闹钟/计时器
 // 四区域以页签切换（复用记忆管理 .tabs/.tab），「当前待办」内再以 .subtabs 三分区切换；
 // 数据按需加载：今日看板保留 30 秒提醒轮询，首次/失效切入时刷新可见列表。
-import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { gw } from '../api.js?v=20261029-qq-planning-r2';
 import {
   loading, empty, errorBlock, tag, toast, modal, confirm, delegate, icon, esc,
   createDetailPanel,
-} from '../ui.js?v=20261027-note-latency-r3';
-import { createRetroTimeField } from '../lib/retro_time.js?v=20261027-note-latency-r3';
-import { createRetroSelectField } from '../lib/retro_select.js?v=20261027-note-latency-r3';
+} from '../ui.js?v=20261029-qq-planning-r2';
+import { createRetroTimeField } from '../lib/retro_time.js?v=20261029-qq-planning-r2';
+import { createRetroSelectField } from '../lib/retro_select.js?v=20261029-qq-planning-r2';
 import {
   TASK_TYPE_LABELS, TASK_TYPES, STATUS_META, CLOSED_STATUSES,
   fmtClock, fmtRange, fmtDue, taskTypeSummary, miniEmpty, formatIntervalMinutes,
   itemMeta, isClosedOcc, formatLoggedDuration, durationText, durationDetailRows,
   itemBadges, itemHtml, progressDisplayOrder,
-} from '../lib/planning_display.js?v=20261027-note-latency-r3';
-import { openTaskForm } from '../lib/planning_task_form.js?v=20261027-note-latency-r3';
-import { createPlanningDialogs } from '../lib/planning_dialogs.js?v=20261027-note-latency-r3';
-import { createPlanningSort } from '../lib/planning_sort.js?v=20261027-note-latency-r3';
-import { createPlanningReminder } from '../lib/planning_reminder.js?v=20261027-note-latency-r3';
-import { createPlanningReads } from '../lib/planning_reads.js?v=20261027-note-latency-r3';
-import { createPlanningActions } from '../lib/planning_actions.js?v=20261027-note-latency-r3';
-import { taskNotePreview, openTaskNote, editTaskNoteInline } from '../lib/planning_notes.js?v=20261027-note-latency-r3';
-import { mergeOrderReceipt, mergeOccurrencesFromBoard, mergeOccurrenceReceipt, acceptsOccurrenceReceipt } from '../lib/planning_sync.js?v=20261027-note-latency-r3';
-import { createPlanningDetailEdit } from '../lib/planning_detail_edit.js?v=20261027-note-latency-r3';
+} from '../lib/planning_display.js?v=20261029-qq-planning-r2';
+import { openTaskForm } from '../lib/planning_task_form.js?v=20261029-qq-planning-r2';
+import { createPlanningDialogs } from '../lib/planning_dialogs.js?v=20261029-qq-planning-r2';
+import { createPlanningSort } from '../lib/planning_sort.js?v=20261029-qq-planning-r2';
+import { createPlanningReminder } from '../lib/planning_reminder.js?v=20261029-qq-planning-r2';
+import { openQQReminders } from '../lib/planning_qq_reminders.js?v=20261101-reminders-r1';
+import { createPlanningReads } from '../lib/planning_reads.js?v=20261029-qq-planning-r2';
+import { createPlanningActions } from '../lib/planning_actions.js?v=20261029-qq-planning-r2';
+import { taskNotePreview, openTaskNote, editTaskNoteInline } from '../lib/planning_notes.js?v=20261029-qq-planning-r2';
+import { mergeOrderReceipt, mergeOccurrencesFromBoard, mergeOccurrenceReceipt, acceptsOccurrenceReceipt } from '../lib/planning_sync.js?v=20261029-qq-planning-r2';
+import { createPlanningDetailEdit } from '../lib/planning_detail_edit.js?v=20261029-qq-planning-r2';
+import { createPaperMotion } from '../lib/paper_motion.js?v=20261029-qq-planning-r2';
+import { setInlineStat } from '../lib/inline_stats.js?v=20261029-qq-planning-r2';
+import { createPlanningSummaries } from '../lib/planning_summaries.js?v=20261111-r14';
 
-import { sendOccurrenceCommand } from '../lib/planning_commands.js?v=20261027-note-latency-r3';
+import { sendOccurrenceCommand } from '../lib/planning_commands.js?v=20261029-qq-planning-r2';
 
 const detailHeading = (label, name) => `<h4 class="plan-detail-section-title">${icon(name)}<span>${esc(label)}</span><span class="plan-detail-rule" aria-hidden="true"></span></h4>`;
 const detailRange = (start, end) => start && !end ? `${fmtClock(start)} ～` : fmtRange(start, end);
@@ -76,6 +80,7 @@ export default {
     this.tasks = [];
     this.occurrences = [];
     this.root = root;
+    this.paperMotion = createPaperMotion(root);
     this.reads = createPlanningReads();
     this.actionFeedback = createPlanningActions();
     if (this.board) this.reads.seed('today');
@@ -120,6 +125,7 @@ export default {
           <div class="tabs" id="planning-tabs" style="margin-bottom:14px">
             <button class="tab active" data-act="plan-tab" data-tab="today">${icon('calendar')}当前待办</button>
             <button class="tab" data-act="plan-tab" data-tab="all">${icon('inbox')}全部待办</button>
+            <button class="tab" data-act="plan-tab" data-tab="reminders">${icon('clock')}主动提醒</button>
             <button class="tab" data-act="plan-tab" data-tab="memo">${icon('feather')}备忘录</button>
             <button class="tab" data-act="plan-tab" data-tab="goals">${icon('star')}长期目标</button>
             <button class="tab" data-act="plan-tab" data-tab="summary">${icon('journal')}每日总结</button>
@@ -127,9 +133,11 @@ export default {
 
           <div class="toolbar" style="margin-bottom:14px">
             <button class="btn btn-primary" data-act="new-task" data-toolbar-tab="today">${icon('plus')}新建待办</button>
+            <button class="btn btn-primary" data-act="reminder-new" data-toolbar-tab="reminders" hidden>${icon('plus')}新建提醒</button>
             <button class="btn btn-secondary" data-act="recompute" data-toolbar-tab="todo">${icon('refresh')}重新计算时间</button>
             <button class="btn btn-primary" data-act="memo-new" data-toolbar-tab="memo" hidden>${icon('plus')}新建备忘录</button>
             <button class="btn btn-primary" data-goal-act="create" data-toolbar-tab="goals" hidden>${icon('plus')}新建目标</button>
+            <button type="button" class="btn btn-primary" data-act="summary-write" data-toolbar-tab="summary" aria-haspopup="dialog" aria-expanded="false" hidden>${icon('plus')}写记录</button>
           </div>
           <div id="planning-load-feedback" role="alert" hidden></div>
           <div id="planning-reorder-bar" style="display:none;margin-bottom:12px">
@@ -145,8 +153,10 @@ export default {
 
           <div class="plan-region" id="planning-today" data-panel="today">
             <div class="card">
-              <div class="plan-region-head">
-                <div class="plan-region-title">${icon('calendar')}当前待办</div>
+              <div class="plan-region-head planning-today-head">
+                <div class="plan-region-title">${icon('calendar')}当前待办
+                  <span class="inline-stat" id="planning-remaining-count" role="status" hidden></span>
+                </div>
                 <span class="plan-region-sub" data-help-note="当前待办">只显示今天的待办；已完成的记录可改状态、补时间</span>
               </div>
               <div id="planning-alarm-banner"></div>
@@ -202,6 +212,12 @@ export default {
             </div>
           </div>
 
+          <div class="plan-region" id="planning-reminders" data-panel="reminders" hidden>
+            <div class="card">
+              <div data-reminders-root></div>
+            </div>
+          </div>
+
           <div class="plan-region" id="planning-goals" data-panel="goals" hidden>
             <div class="card">
               <div class="plan-region-head">
@@ -212,30 +228,16 @@ export default {
             </div>
           </div>
 
-          <div class="plan-region" id="planning-summary" data-panel="summary" hidden>
-            <div class="card">
-              <div class="plan-region-head">
-                <div class="plan-region-title">${icon('journal')}每日总结</div>
-                <span class="plan-region-sub disabled-note">三期接入</span>
-              </div>
-              <div class="plan-summary-empty">
-                <div class="plan-summary-actions">
-                  <button class="btn btn-secondary" disabled>日记</button>
-                  <button class="btn btn-secondary" disabled>周记</button>
-                  <button class="btn btn-secondary" disabled>月记</button>
-                </div>
-                <div class="disabled-note">暂未接入</div>
-              </div>
-            </div>
-          </div>
+          <div class="plan-region" id="planning-summary" data-panel="summary" hidden></div>
         </div>
       </div>`;
 
     const actionRoot = root.querySelector('#planning-layout');
+    this.summaries = createPlanningSummaries(root.querySelector('#planning-summary'));
     this.detail = createDetailPanel(actionRoot, {
       fitViewport: true, centeredTablet: true,
       onDismiss: () => {
-        if (this.selected && this.detailEdit?.isActive(this.selected.kind, this.selected.id)) this.clearSelection();
+        if (this.selected?.kind === 'reminder' || this.selected && this.detailEdit?.isActive(this.selected.kind, this.selected.id)) this.clearSelection();
         else if (this.memo?.cancelPendingReader()) this.clearSelection();
       },
     });
@@ -266,6 +268,8 @@ export default {
       // 工具栏「新建备忘录」（2026-10-03 移位）：委托给备忘录模块；模块
       // 自身的单实例守卫覆盖连点与在途打开
       'memo-new': () => this.memo?.openEditor(null),
+      'reminder-new': () => this.reminders?.openEditor(),
+      'summary-write': (button) => this.summaries?.chooseDate(button),
       'enter-reorder': () => this.enterReorder(),
       'confirm-reorder': () => this.confirmReorder(),
       'cancel-reorder': () => this.cancelReorder(),
@@ -302,6 +306,7 @@ export default {
       if (this.reorderMode) return;  // 排列中不重绘，避免打断拖拽
       this.loadToday({ silent: true });
       this.goals?.refresh();
+      this.summaries?.refresh();
     }, POLL_MS);
     this.reminder.listenForUnload();
   },
@@ -318,7 +323,11 @@ export default {
     }
     if (this.activeTab === 'memo') this.memo?.flushPending();   // 切走前保存未落库内容
     if (this.activeTab === 'goals') this.goals?.hide();
+    if (this.activeTab === 'reminders') this.reminders?.hide();
+    if (this.activeTab === 'summary') this.summaries?.hide();
     this.activeTab = tab;
+    this.root.querySelector('#planning-layout').classList.toggle('planning-summary-active', tab === 'summary');
+    if (tab === 'summary') this.summaries?.show();
     this.root.querySelectorAll('#planning-tabs .tab').forEach((el) => {
       el.classList.toggle('active', el.dataset.tab === tab);
     });
@@ -328,7 +337,7 @@ export default {
     this.renderReadFeedback();
     this.refreshVisible({ onlyInvalid: true });
     this.syncToolbarForTab(tab);
-    if (tab === 'memo' || tab === 'goals') void this.ensureTabModule(tab);
+    if (tab === 'memo' || tab === 'goals' || tab === 'reminders') void this.ensureTabModule(tab);
   },
 
   async ensureTabModule(tab) {
@@ -341,8 +350,9 @@ export default {
     if (!pending) {
       pending = (async () => {
         const module = tab === 'memo'
-          ? await import('../lib/planning_memo.js?v=20261027-note-latency-r3')
-          : await import('../lib/planning_goals.js?v=20261027-note-latency-r3');
+          ? await import('../lib/planning_memo.js?v=20261029-qq-planning-r2')
+          : tab === 'reminders' ? await import('../lib/planning_active_reminders.js?v=20261101-reminders-r17')
+          : await import('../lib/planning_goals.js?v=20261112-r12');
         if (this.reads !== reads || this.root !== root) return null;
         if (tab === 'memo') {
           this.memo = module.createPlanningMemo({
@@ -361,6 +371,18 @@ export default {
             },
           });
           this.memo.prefetchTags();
+        } else if (tab === 'reminders') {
+          this.reminders = module.createActiveReminders({
+            getDetail: () => this.detail,
+            beginDetail: id => {
+              this.clearSelection();
+              this.selected = { kind: 'reminder', id };
+              return { selected: this.selected, reads: this.reads, tab: this.activeTab };
+            },
+            isDetailCurrent: owner => this.selectionIsCurrent(owner) && this.activeTab === 'reminders',
+            clearDetail: () => this.clearSelection(),
+          });
+          this.reminders.mount(root.querySelector('[data-reminders-root]'));
         } else {
           this.goals = module.createPlanningGoals({
             getDetail: () => this.detail,
@@ -374,7 +396,7 @@ export default {
       })();
       this.tabLoads.set(key, pending);
     }
-    const host = root.querySelector(tab === 'memo' ? '[data-memo-root]' : '[data-goals-root]');
+    const host = root.querySelector(tab === 'memo' ? '[data-memo-root]' : tab === 'reminders' ? '[data-reminders-root]' : '[data-goals-root]');
     if (!this.loadedTabs.has(tab)) host.innerHTML = loading();
     root.querySelectorAll(`[data-toolbar-tab="${tab}"]`).forEach(button => { button.disabled = true; });
     try {
@@ -385,6 +407,7 @@ export default {
         if (tab === 'memo') instance.mount(host);
       } else if (tab === 'memo') instance.show();
       if (tab === 'goals') instance.show();
+      if (tab === 'reminders') instance.show();
       root.querySelectorAll(`[data-toolbar-tab="${tab}"]`).forEach(button => { button.disabled = false; });
       return instance;
     } catch (error) {
@@ -400,14 +423,15 @@ export default {
 
   /** 工具栏按钮按页签显隐（2026-10-03 确认）：「新建待办」只在当前待办；
    *  「重新计算时间」「调整顺序」在当前待办与全部待办；备忘录页签顶部
-   *  放「新建备忘录」（从备忘录区块工具栏移入，打开后由模块单实例守卫）。 */
+   *  放「新建备忘录」，主动提醒页签同一位置放「新建提醒」。 */
   syncToolbarForTab(tab) {
     if (!this.root) return;
     this.root.querySelectorAll('[data-toolbar-tab]').forEach((el) => {
       const scope = el.dataset.toolbarTab;
       el.hidden = scope === 'today' ? tab !== 'today'
+        : scope === 'reminders' ? tab !== 'reminders'
         : scope === 'memo' ? tab !== 'memo'
-          : scope === 'goals' ? tab !== 'goals'
+          : scope === 'goals' || scope === 'summary' ? tab !== scope
           : !(tab === 'today' || tab === 'all');
     });
   },
@@ -444,6 +468,10 @@ export default {
   },
 
   unmount() {
+    this.paperMotion?.dispose();
+    this.paperMotion = null;
+    this.qqReminderClose?.();
+    this.qqReminderClose = null;
     this.noteDialog?.close();
     this.noteDialog = null;
     this.noteInline?.close();
@@ -456,6 +484,10 @@ export default {
     this.pollTimer = null;
     this.memo?.dispose();
     this.goals?.dispose();
+    this.reminders?.dispose();
+    this.summaries?.dispose();
+    this.summaries = null;
+    this.reminders = null;
     this.memo = null;
     this.goals = null;
     this.tabLoads = null;
@@ -556,6 +588,11 @@ export default {
     this.reads?.invalidate(names);
   },
 
+  renderPaperList(list, html, options) {
+    if (this.paperMotion) this.paperMotion.renderList(list, html, options);
+    else list.innerHTML = html;
+  },
+
   applyCommittedReceipt(result) {
     if (!result || !this.root) return;
     try {
@@ -566,6 +603,10 @@ export default {
         && (!row.updated_at || !task.updated_at || Date.parse(row.updated_at) <= Date.parse(task.updated_at)) ? task : row);
       const rows = result.occurrences || (result.status && result.task_id ? [result] : []);
       for (const row of rows) {
+        const previous = this.findOccurrence(row.id) || this.occurrences.find(item => item.id === row.id);
+        if (row.status === 'completed' && previous && previous.status !== 'completed' && acceptsOccurrenceReceipt(previous, row)) {
+          this.paperMotion?.celebrateCompletion(this.root.querySelector(`[data-occ="${Number(row.id)}"], [data-occ-all="${Number(row.id)}"]`));
+        }
         this.board = mergeOccurrenceReceipt(this.board, row, { allowInsert: !!task?.is_active });
         this.occurrences = this.occurrences.map(before => before.id === row.id
           && acceptsOccurrenceReceipt(before, row) ? row : before);
@@ -673,22 +714,29 @@ export default {
     const attention = this.root.querySelector('#planning-attention');
     const done = this.root.querySelector('#planning-done');
 
-    progress.innerHTML = board.progress.length
+    this.renderPaperList(progress, board.progress.length
       ? progressDisplayOrder(board.progress, this.reorderMode).map((occ) => this.itemHtml(occ, {
         draggable: true,
         idle: occ.task_type === 'idle',
       })).join('')
-      : miniEmpty('今天还没有待办，新建一个或等 0 点刷新');
-    attention.innerHTML = board.attention.length
+      : miniEmpty('今天还没有待办，新建一个或等 0 点刷新'), { skip: this.reorderMode });
+    this.renderPaperList(attention, board.attention.length
       ? board.attention.map((occ) => this.itemHtml(occ)).join('')
-      : miniEmpty('没有待处理或已沉底的待办');
-    done.innerHTML = board.done.length
+      : miniEmpty('没有待处理或已沉底的待办'));
+    this.renderPaperList(done, board.done.length
       ? board.done.map((occ) => this.itemHtml(occ, { closed: true })).join('')
-      : miniEmpty('今天还没有关闭的记录');
+      : miniEmpty('今天还没有关闭的记录'));
 
     this.root.querySelector('#planning-progress-count').textContent = `${board.progress.length}`;
     this.root.querySelector('#planning-attention-count').textContent = `${board.attention.length}`;
     this.root.querySelector('#planning-done-count').textContent = `${board.done.length}`;
+    // 超时也算剩余。周期结算产生的超时可能显示在「已完成」分区。
+    const remaining = new Set([...board.progress, ...board.attention, ...board.done]
+      .filter(row => OPEN_STATUSES.includes(row.status) || row.status === 'timeout')
+      .map(row => row.phase && row.round_key
+        ? `round:${row.task_id}:${row.round_key}`
+        : `occ:${row.id}`));
+    setInlineStat(this.root.querySelector('#planning-remaining-count'), `剩余${remaining.size}项`);
 
     const banner = this.root.querySelector('#planning-alarm-banner');
     if (board.recompute?.pending && board.recompute.enabled !== false) {
@@ -734,7 +782,7 @@ export default {
       host.innerHTML = empty('还没有任务定义', '点击「新建待办」创建');
       return;
     }
-    host.innerHTML = this.tasks.map((task) => `
+    this.renderPaperList(host, this.tasks.map((task) => `
       <div class="plan-item ${task.is_active ? '' : 'is-closed'}" data-task="${task.id}" role="button" tabindex="0">
         <div class="plan-item-main">
           <div class="plan-item-title">${esc(task.content)}</div>
@@ -753,8 +801,9 @@ export default {
           ${task.is_fixed ? tag('固定', 'slate') : ''}
           ${task.alarm_start || task.alarm_end ? tag('闹钟', 'plum') : ''}
           ${task.is_active ? '' : tag('已删除', 'red')}
+          <button type="button" class="btn btn-secondary btn-sm" data-qq-reminder="${task.id}">QQ提醒</button>
         </div></div>
-      </div>`).join('');
+      </div>`).join(''));
     if (this.activeTab === 'all' && this.selected?.kind === 'task') {
       const task = this.tasks.find((t) => t.id === this.selected.id);
       if (task) this.showTaskDetail(task);
@@ -772,7 +821,7 @@ export default {
       host.innerHTML = empty('没有符合筛选条件的出现记录');
       return;
     }
-    host.innerHTML = this.occurrences.map((occ) => `
+    this.renderPaperList(host, this.occurrences.map((occ) => `
       <div class="plan-item ${CLOSED_STATUSES.includes(occ.status) ? 'is-closed' : ''}"
            data-occ-all="${occ.id}" role="button" tabindex="0">
         <div class="plan-item-main">
@@ -783,10 +832,11 @@ export default {
           </div>
         </div>
         <div class="plan-item-side"><div class="tag-row">
+          <button type="button" class="btn btn-secondary btn-sm" data-qq-reminder="${occ.task_id}">QQ提醒</button>
           ${tag(esc(TASK_TYPE_LABELS[occ.task_type] || ''), 'gold')}
           ${this.itemBadges(occ)}
         </div></div>
-      </div>`).join('');
+      </div>`).join(''));
     if (this.activeTab === 'all' && this.selected?.kind === 'occ') {
       const occ = this.occurrences.find((o) => o.id === this.selected.id);
       if (occ) this.showOccurrenceDetail(occ, { preserveInputs: true });
@@ -798,6 +848,7 @@ export default {
   clearSelection() {
     this.detailEdit?.detach();
     this.memo?.cancelReader();
+    this.reminders?.clearSelection();
     this.selected = null;
     this.root?.querySelectorAll('.plan-item.selected').forEach((el) => el.classList.remove('selected'));
     this.detail?.reset();
@@ -874,6 +925,7 @@ export default {
         if (checkbox) { input.checked = value; input.defaultChecked = value; }
         else { input.value = value; input.defaultValue = value; }
       }
+      this.readTaskGoalDetail(occ.task_id, occ.id);
       return;
     }
     this.detail.render({ title, badges, actions, html: `<div data-detail-edit-slot></div>
@@ -886,7 +938,8 @@ export default {
             <div data-detail-save-slot><button class="btn btn-secondary btn-sm" data-act="occ-save-alarm" data-id="${occ.id}">${icon('check')}保存</button></div>
           </div>
         </div></section>
-      <section class="plan-detail-section plan-detail-state" data-occ-state>${state}</section>` });
+      <section class="plan-detail-section plan-detail-state"><div data-occ-state>${state}</div><div data-task-goal-detail hidden></div></section>` });
+    this.readTaskGoalDetail(occ.task_id, occ.id);
   },
 
   async saveOccurrenceAlarm(occId) {
@@ -1016,9 +1069,34 @@ export default {
         ].filter(Boolean).join('、') || '无'}</span></div>
         ${task.next_due ? `<div class="kv muted text-sm"><span class="k">下次到期</span><span class="v">${fmtDue(task.next_due)}</span></div>` : ''}
         <div class="kv muted text-sm"><span class="k">生成游标</span><span class="v">${esc(task.cursor_date || '-')}</span></div>
-      </section><div data-detail-save-slot></div>${detailNote(task.id, task.note, !task.is_active)}`,
+      </section><div data-detail-save-slot></div>${detailNote(task.id, task.note, !task.is_active)}<div data-task-goal-detail hidden></div>`,
       actions: `${detailHeading('操作', 'grid')}${parts.join('')}`,
     });
+    this.readTaskGoalDetail(task.id);
+  },
+
+  async readTaskGoalDetail(taskId, occurrenceId = null) {
+    const host = this.detail?.body.querySelector('[data-task-goal-detail]');
+    if (!host) return;
+    const requestId = String(Number(host.dataset.readId || 0) + 1);
+    host.dataset.readId = requestId;
+    const query = occurrenceId == null ? '' : `?occurrence_id=${occurrenceId}`;
+    const current = () => host.isConnected && host.dataset.readId === requestId;
+    try {
+      const result = await gw(`/admin/api/planning/tasks/${taskId}/goal-detail${query}`, { signal: AbortSignal.timeout(10000) });
+      if (!current()) return;
+      host.hidden = !result?.detail;
+      const html = result?.detail ? `<details class="plan-goal-detail-note" open><summary>目标详情</summary><p class="goal-description-text copyable-text">${esc(result.detail)}</p></details>` : '';
+      if (host.querySelector('details p')?.textContent !== result?.detail || host.dataset.error) {
+        delete host.dataset.error;
+        host.innerHTML = html;
+      }
+    } catch (error) {
+      if (!current() || host.querySelector('details') || error.status === 404) return;
+      host.dataset.error = '1'; host.hidden = false;
+      host.innerHTML = '<p class="muted text-sm">目标详情读取失败。<button type="button" class="btn btn-quiet btn-sm">重试</button></p>';
+      host.querySelector('button').onclick = () => this.readTaskGoalDetail(taskId, occurrenceId);
+    }
   },
 
   markSelected(selector) {
@@ -1426,6 +1504,14 @@ export default {
   },
 
   handleItemClick(e) {
+    const reminder = e.target.closest('[data-qq-reminder]');
+    if (reminder) {
+      e.preventDefault(); e.stopPropagation();
+      const reads = this.reads;
+      this.qqReminderClose?.();
+      this.qqReminderClose = openQQReminders(Number(reminder.dataset.qqReminder), () => this.reads === reads && !!this.root);
+      return;
+    }
     if (e.target.closest('.plan-handle')) return;
     const occEl = e.target.closest('[data-occ]');
     if (occEl) { this.select('occ', Number(occEl.dataset.occ)); return; }

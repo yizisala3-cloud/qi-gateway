@@ -1,6 +1,9 @@
 // pages/digest.js - 记忆总结：连续感总结 + 反刍连续感
-import { gw, esc, query } from '../api.js?v=20261027-note-latency-r3';
-import { loading, empty, errorBlock, tag, toast, modal, confirm, delegate, icon, fmtDate } from '../ui.js?v=20261027-note-latency-r3';
+import { gw, esc, query } from '../api.js?v=20261029-qq-planning-r2';
+import { loading, empty, errorBlock, tag, toast, modal, confirm, delegate, icon, fmtDate } from '../ui.js?v=20261029-qq-planning-r2';
+
+const backlogBadge = (view, count) => Number.isInteger(count)
+  ? `<span class="inline-stat digest-backlog" id="${view}-backlog">待处理 ${count} 条消息</span>` : '';
 
 const TIME_PRECISION_LABELS = {
   minute: '精确到分钟', day: '精确到日期', approximate: '大概时间', unknown: '时间未知',
@@ -104,16 +107,14 @@ export default {
     root.innerHTML = `
       <div class="page-with-detail">
         <div class="page-main">
-          <div class="toolbar" style="margin-bottom:14px">
+          <div class="toolbar digest-toolbar">
             <div class="tabs" role="tablist">
               <button class="tab active" data-act="view" data-view="continuity">${icon('scroll')}连续感总结</button>
               <button class="tab" data-act="view" data-view="rumination">${icon('feather')}反刍总结</button>
             </div>
-            <span class="grow"></span>
             <button class="btn btn-secondary" data-act="refresh">${icon('refresh')}刷新</button>
           </div>
           <div id="view-continuity">
-            <div class="toolbar model-config-entry"><a class="btn btn-secondary btn-sm" href="#/config?tab=api&purpose=continuity">${icon('gear')}调整 API 配置</a></div>
             <div id="digest-warning"></div>
             <div class="toolbar">
               <label class="inline">批次消息数（1-100）<input id="digest-limit" type="number" min="1" max="100" value="60" style="width:90px"></label>
@@ -223,7 +224,7 @@ export default {
       warning.innerHTML = data.analysis_configured ? '' : `
         <div class="banner banner-danger">
           <span class="banner-ico">${icon('alert')}</span>
-          <div><strong>连续感提取模型未配置。</strong>请通过“调整 API 配置”选择供应商、Key 和模型；配置完成前预览与执行按钮保持禁用。</div>
+          <div><strong>连续感提取模型未配置。</strong>请在“配置 → API配置”中选择供应商、Key 和模型；配置完成前预览与执行按钮保持禁用。</div>
         </div>`;
       this.renderStatusCard(data);
       this.renderRuns(data.recent_runs || []);
@@ -282,11 +283,12 @@ export default {
     const latest = data.latest_batch || {};
     this.root.querySelector('#rumination-status').innerHTML = `
       <div class="card">
-        <div class="card-head">
+        <div class="card-head digest-status-head">
           <div>
             <div class="card-title">${icon('scroll')}反刍连续感 ${data.configured ? tag('已配置', 'green') : tag('未配置', 'red')}</div>
             <div class="card-sub" data-help-note="反刍连续感">独立于连续感快速路径：每天到达配置小时后运行一次，首批只取最近 120 条；不足 60 条的积压留到次日。</div>
           </div>
+          ${backlogBadge('rumination', data.backlog_count)}
         </div>
         <div class="kv"><span class="k">独立游标</span><span class="v mono">${esc(data.cursor ?? 0)}${data.initialized ? '' : ' · 首次运行待初始化'}</span></div>
         <div class="kv"><span class="k">最近批次</span><span class="v">${esc(latest.first_message_id ?? '-')} → ${esc(latest.last_message_id ?? '-')} · ${esc(latest.message_count ?? 0)} 条</span></div>
@@ -328,7 +330,7 @@ export default {
             </div>
             ${run.error_code ? `<div class="card-meta" style="color:var(--red)">${esc(run.error_code)}: ${esc(run.error_message || '')}</div>` : ''}
           </div>
-          <div class="card-side"><button class="btn btn-quiet btn-sm">${icon('info')}运行详情</button></div>
+          <div class="card-side"><button class="btn btn-quiet btn-sm">运行详情${icon('info')}</button></div>
         </div>
       </div>`).join('');
   },
@@ -447,11 +449,12 @@ export default {
       : `${esc(data.blocked_first_message_id)} → ${esc(data.blocked_last_message_id)}`;
     this.root.querySelector('#continuity-status').innerHTML = `
       <div class="card">
-        <div class="card-head">
+        <div class="card-head digest-status-head">
           <div>
             <div class="card-title">${icon('scroll')}连续感总结 ${statusTag(data.status)}</div>
             <div class="card-sub" data-help-note="连续感总结">写入的申请按类型分流：moment、thread、inside_joke 校验通过后自动转正，其余类型进入审核队列；自动阈值 ${esc(data.auto_threshold ?? 80)} 条，手动与自动冷却彼此独立。</div>
           </div>
+          ${backlogBadge('continuity', data.backlog_count)}
         </div>
         ${paused ? `<div class="banner banner-danger">本批未生成候选，连续感自动总结已暂停。请重试或确认跳过本批。</div>` : ''}
         <div class="kv"><span class="k">暂停原因</span><span class="v">${esc(data.pause_reason || '-')}</span></div>
@@ -480,7 +483,7 @@ export default {
             </div>
             ${run.error_code ? `<div class="card-meta" style="color:var(--red)">${esc(run.error_code)}: ${esc(run.error_message || '')}</div>` : ''}
           </div>
-          <div class="card-side"><button class="btn btn-quiet btn-sm">${icon('info')}运行详情</button></div>
+          <div class="card-side"><button class="btn btn-quiet btn-sm">运行详情${icon('info')}</button></div>
         </div>
       </div>`).join('');
   },
@@ -660,10 +663,10 @@ export default {
         tally[request.status || 'unknown'] = (tally[request.status || 'unknown'] || 0) + 1;
       }
       const parts = Object.entries(tally).map(([status, n]) => {
-        const meta = REQUEST_STATUS_LABELS[status] || { label: status, tone: 'muted' };
-        return tag(`${esc(meta.label)} ${n}`, meta.tone);
+        const label = REQUEST_STATUS_LABELS[status]?.label || status;
+        return `<span class="inline-stat inline-stat-small">${esc(label)} ${n}</span>`;
       });
-      note.innerHTML = parts.length ? parts.join(' ') : '<span class="muted">没有查到本批写入的申请</span>';
+      note.innerHTML = parts.length ? parts.join(' · ') : '<span class="muted">没有查到本批写入的申请</span>';
     }
     if (!candidates.length) return;
     // 每条候选与申请对号入座：优先正文与主题键精确匹配，再退回证据消息集。

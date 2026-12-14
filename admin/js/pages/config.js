@@ -1,9 +1,9 @@
 // pages/config.js - 配置：真实状态展示 + 功能开关
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
-import { loading, errorBlock, tag, toast, delegate, icon } from '../ui.js?v=20261027-note-latency-r3';
-import { openCycleSettings } from '../lib/cycle_settings.js?v=20261027-note-latency-r3';
-import { createRetroTimeField } from '../lib/retro_time.js?v=20261027-note-latency-r3';
-import { createQQLogin } from '../lib/qqbot_login.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
+import { loading, errorBlock, tag, toast, delegate, icon } from '../ui.js?v=20261029-qq-planning-r2';
+import { openCycleSettings } from '../lib/cycle_settings.js?v=20261029-qq-planning-r2';
+import { createRetroTimeField } from '../lib/retro_time.js?v=20261029-qq-planning-r2';
+import { createQQLogin } from '../lib/qqbot_login.js?v=20261029-qq-planning-r2';
 
 // 规划数据库不可用时的示例数据（仅本地预览；保存会因库不可用自然报错）
 const DEMO_CYCLE = {
@@ -90,6 +90,7 @@ export default {
       'toggle-log-collection': (el) => this.toggleLogCollection(el),
       'toggle-qqbot': () => this.toggleQQSetting('enabled'),
       'toggle-qqbot-proactive': () => this.toggleQQSetting('proactive_enabled'),
+      'toggle-planning-reminders': () => this.toggleQQSetting('planning_enabled'),
       'save-qqbot-daily-limit': () => this.saveQQDailyLimit(),
       'save-qqbot-active-window': () => this.saveQQActiveWindow(),
       'resume-qqbot-evaluation': () => this.resumeQQEvaluation(),
@@ -115,7 +116,7 @@ export default {
       ['status', 'continuity'], ['eventideSettings', 'logSettings'], ['qqSettings'],
       ['skySettings'], ['contextSettings'], ['cycleSettings'], [],
     ];
-    const titles = ['网关运行状态', '模型与上游', 'Supabase 连接状态', '模型与插件密钥',
+    const titles = ['网关运行状态', '模型与上游', 'Supabase 连接状态', 'MCP 与待办密钥',
       '最近一次总结', '功能开关', 'QQBot', '光遇接入', '上下文注入', '规划周期', '页眉花饰'];
     root.innerHTML = `<div class="tabs config-tabs" role="tablist" aria-label="配置分类">
       <button class="tab active" role="tab" aria-selected="true" data-act="config-tab" data-tab="general">常规配置</button>
@@ -218,10 +219,8 @@ export default {
         ? toggleHtml('toggle-timestamp', this.timestampEnabled, '切换时间戳注入')
         : unknownToggle('时间戳注入');
       const limitKnown = contextSettings && this.recentChatLimit !== null;
-      // 这个标签保存条数后要原地改文案，不能直接用 tag()（拿不到元素），
-      // 这里手写同构 span 并带上 id，textContent 更新不会破坏 tag 结构。
-      const limitTag = `<span class="tag ${limitKnown ? 'tag-green' : 'tag-muted'}" id="recent-limit-tag">${limitKnown ? `当前 ${this.recentChatLimit} 条` : '状态未知'}</span>`;
-      const limitControl = `${limitTag}
+      const limitLabel = `<span class="${limitKnown ? 'inline-stat inline-stat-small' : 'tag tag-muted'}" id="recent-limit-tag">${limitKnown ? `当前 ${this.recentChatLimit} 条` : '状态未知'}</span>`;
+      const limitControl = `${limitLabel}
         <input type="number" id="recent-limit-input" min="1" max="100" step="1" ${limitKnown ? `value="${this.recentChatLimit}"` : 'disabled'} style="width:76px" aria-label="近期对话注入条数">
         <button class="btn btn-secondary btn-sm" data-act="save-recent-limit" ${limitKnown ? '' : 'disabled'}>保存</button>`;
       // 分隔线三种样式（与 app.js 的 DIVIDER_VARIANTS 对应）
@@ -254,10 +253,10 @@ export default {
             <div class="kv"><span class="k">安全后端访问</span><span class="v">${status.rls_ready ? tag('就绪', 'green') : tag('未就绪', 'red')}</span></div>
           </div>`,
 `<div class="card">
-            <div class="card-head"><div class="card-title">${icon('key')}插件密钥（默认隐藏，点击后按项显示）</div></div>
+            <div class="card-head"><div class="card-title">${icon('key')}MCP 与待办密钥</div></div>
             <div id="cred-list">${this.renderCredentialRows()}</div>
             ${this.keyRefReady === false ? '<p class="muted text-sm" style="margin:6px 0 0;color:var(--amber)">密钥标识未就绪（GATEWAY_KEY_REF_SECRET 缺失或短于 32 字节）：日志暂不能按密钥区分故障，密钥值查看不受影响。</p>' : ''}
-            <p class="muted text-sm" style="margin:6px 0 0" data-help-note="密钥查看">密钥值只在点击「显示」后按项从服务端获取（响应不缓存）；隐藏或离开本页即清除，不写入浏览器存储。标识 K-… 与日志页一致，用于按密钥区分故障。</p>
+            <p class="muted text-sm" style="margin:6px 0 0" data-help-note="密钥查看">密钥默认隐藏，只在点击「显示」后按项从服务端获取（响应不缓存）；隐藏或离开本页即清除，不写入浏览器存储。标识 K-… 与日志页一致，用于按密钥区分故障。</p>
             <div class="kv" style="margin-top:8px"><span class="k">更换 API 配置</span><span class="v">
               <button class="btn btn-secondary btn-sm" data-act="config-tab" data-tab="api">模型 API 配置</button>
             </span></div>
@@ -360,7 +359,7 @@ export default {
     }
     this.qqLoginView?.deactivate();
     try {
-      const { createModelSettings } = await import('../lib/model_settings.js?v=20261027-note-latency-r3');
+      const { createModelSettings } = await import('../lib/model_settings.js?v=20261029-qq-planning-r2');
       if (this.qqMountToken !== token || this.root !== root || this.activeConfigTab !== 'api' || this.apiTabEpoch !== tabEpoch) return;
       if (!this.apiSettings) {
         const instance = createModelSettings(root.querySelector('[data-config-panel="api"]'), {
@@ -512,7 +511,7 @@ export default {
       <div class="kv"><span class="k">连续故障</span><span class="v" id="qqbot-failure-streak">${known ? `${e.failure_streak} 次` : '—'}</span></div>
       <div class="kv"><span class="k">下次评估（本地时间）</span><span class="v" id="qqbot-next-evaluation">${esc(next)}</span></div>
       ${known && e.last_error_message ? `<p class="muted text-sm" id="qqbot-last-evaluation-error" style="margin:6px 0 0" role="status">最近故障：${esc(e.last_error_message)}</p>` : ''}
-      <p class="muted text-sm" data-help-note="主动评估与故障恢复" style="margin:6px 0 0">正常静默后等待10、20、40、60分钟；连续故障后等待5分钟、15分钟、1小时、2小时，第5次或鉴权失败停止调用。间隔不会短于配置的基础间隔；时间为最早再次评估时刻，仍需满足发送时段、安静期和冷却。恢复调用只解除故障暂停，不重置当天已用次数，也不会立即强制发消息。报错可在日志页按QQBot筛选，需开启日志收集。</p>`;
+      <p class="muted text-sm" data-help-note="主动评估与故障恢复" data-help-for="qqbot-evaluation-tag" style="margin:6px 0 0">正常静默后等待10、20、40、60分钟；连续故障后等待5分钟、15分钟、1小时、2小时，第5次或鉴权失败停止调用。间隔不会短于配置的基础间隔；时间为最早再次评估时刻，仍需满足发送时段、安静期和冷却。恢复调用只解除故障暂停，不重置当天已用次数，也不会立即强制发消息。报错可在日志页按QQBot筛选，需开启日志收集。</p>`;
   },
 
   renderQQSettings() {
@@ -520,6 +519,8 @@ export default {
     const known = this.validQQSettings(s);
     const enabled = known && s.enabled;
     const proactive = known && s.proactive_enabled;
+    const planningKnown = known && typeof s.planning_enabled === 'boolean' && typeof s.planning_paused === 'boolean';
+    const planningEnabled = planningKnown && s.planning_enabled && !s.planning_paused;
     const writable = known && s.writable && !this.savingQQSettings;
     const mainDisabled = !writable || (!enabled && !s.configured);
     const proactiveDisabled = !writable || !enabled || !s.running || (!proactive && !s.proactive_configured);
@@ -535,13 +536,17 @@ export default {
       s.silence_until > Date.now() / 1000 ? 'QQ私聊中已设置今天静默。' : ''].filter(Boolean);
     return `
       <div class="kv"><span class="k">QQBot总开关</span><span class="v">
-        <span id="qqbot-enabled-tag" class="tag ${enabled ? 'tag-green' : 'tag-muted'}">${known ? enabled ? '已开启' : '已关闭' : '状态未知'}</span>
         <button class="toggle-switch" role="switch" aria-label="QQBot总开关" aria-checked="${!!enabled}" data-act="toggle-qqbot" ${mainDisabled ? 'disabled' : ''}><span class="toggle-knob"></span></button>
       </span></div>
       <div class="kv"><span class="k">主动消息</span><span class="v">
-        <span id="qqbot-proactive-tag" class="tag ${proactive ? 'tag-green' : 'tag-muted'}">${known ? proactive ? '已开启' : '已关闭' : '状态未知'}</span>
         <button class="toggle-switch" role="switch" aria-label="QQBot主动消息" aria-checked="${!!proactive}" data-act="toggle-qqbot-proactive" ${proactiveDisabled ? 'disabled' : ''}><span class="toggle-knob"></span></button>
       </span></div>
+      <div class="kv qqbot-planning-reminder-row"><span class="k">主动提醒</span>
+        <p class="muted text-sm" data-help-note="待办QQ提醒">统一控制独立提醒与待办提醒，不占闲聊额度；QQ闲聊暂停不影响提醒。用户确认的时间／规则全天可发，系统预估与未确认跟进遵守下方时段，需QQ连接正常。</p>
+        <span class="v">
+        <button class="toggle-switch" role="switch" aria-label="主动提醒开关" aria-checked="${!!planningEnabled}" data-act="toggle-planning-reminders" ${!planningKnown || !s.writable || this.savingQQSettings ? 'disabled' : ''}><span class="toggle-knob"></span></button>
+      </span></div>
+      <div class="kv"><span class="k">主动提醒今日次数</span><span class="v">${Number.isInteger(s?.planning_counter?.count) ? s.planning_counter.count : '—'}</span></div>
       <div class="kv"><span class="k">主动消息时区</span><span class="v">${windowKnown ? esc(s.timezone === 'Asia/Shanghai' ? '北京时间（Asia/Shanghai）' : s.timezone) : '状态未知'}</span></div>
       <div class="kv qqbot-active-window-row">
         <span class="k qqbot-active-window-label"><label for="qqbot-active-start-input">发送时段<span class="muted text-sm" data-help-note="主动消息发送时段">按上方时区，每天在此时段内允许主动消息；24:00表示当天结束。结束早于开始表示跨夜，相同时间表示全天。保存后立即生效并在重启后保留。</span></label></span>
@@ -559,7 +564,7 @@ export default {
       </span></div>
       ${this.renderQQEvaluation()}
       <p class="muted text-sm" id="qqbot-settings-note" style="margin:6px 0 0" role="status">${this.savingQQSettings ? '正在保存…' : notes.map(esc).join(' ')}</p>
-      <p class="muted text-sm" style="margin:6px 0 0" data-help-note="QQBot开关">默认关闭，保存后生效，重启后保留。总开关关闭时停止QQ收发并关闭主动消息；单独关闭主动消息仍可私聊。重新开启不会补发旧问候，也不会解除QQ里设置的暂停。</p>`;
+      <p class="muted text-sm" style="margin:6px 0 0" data-help-note="QQBot开关" data-help-for="qqbot-settings-card">默认关闭，保存后生效，重启后保留。总开关关闭时停止QQ收发并关闭主动消息；单独关闭主动消息仍可私聊。重新开启不会补发旧问候，也不会解除QQ里设置的暂停。</p>`;
   },
 
   refreshQQSettings() {
@@ -569,6 +574,13 @@ export default {
 
   async toggleQQSetting(key) {
     if (!this.validQQSettings(this.qqSettings)) return;
+    if (key === 'planning_enabled') {
+      const next = !(this.qqSettings.planning_enabled && !this.qqSettings.planning_paused);
+      // A previously paused setting must remain recoverable after removing its
+      // separate button. The remaining switch owns the effective on/off state.
+      return this.saveQQSettings({ planning_enabled: next, planning_paused: false },
+        next ? '已开启待办QQ提醒' : '已关闭待办QQ提醒');
+    }
     const next = !this.qqSettings[key];
     return this.saveQQSettings({ [key]: next }, key === 'enabled'
       ? next ? '已开启QQBot' : '已关闭QQBot和主动消息'
@@ -658,7 +670,7 @@ export default {
     if (!this.credentials.length) {
       return '<p class="muted text-sm" style="margin:6px 0 0">密钥元数据读取失败，暂无法显示配置状态。</p>';
     }
-    return this.credentials.filter(c => ['memory_plugin', 'mcp_memory', 'todo_plugin'].includes(c.credential_id)).map((c) => {
+    return this.credentials.filter(c => ['mcp_memory', 'todo_plugin'].includes(c.credential_id)).map((c) => {
       const state = this.credSessions[c.credential_id] || {};
       const label = c.label ? `<span class="tag tag-slate mono">${esc(c.label)}</span>` : '';
       const fallback = c.fallback ? ` <span class="tag tag-amber">回退</span>` : '';

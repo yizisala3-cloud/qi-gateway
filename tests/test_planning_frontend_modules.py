@@ -31,6 +31,7 @@ class PlanningFrontendModulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="qigate-planning-modules-") as tmp_name:
             tmp = Path(tmp_name)
             shutil.copytree(ROOT / "admin" / "js", tmp / "admin" / "js")
+            shutil.copytree(ROOT / "admin" / "assets" / "vendor", tmp / "admin" / "assets" / "vendor")
             (tmp / "package.json").write_text(
                 json.dumps({"type": "module"}), encoding="utf-8")
             if payload is not None:

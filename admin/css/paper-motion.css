@@ -1,0 +1,14 @@
+:root { --paper-motion-enabled: 1; }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .memory-browser .mem-card.paper-card-lift {
+    transition: translate .3s ease, box-shadow .3s ease, border-color .2s;
+  }
+  .mem-card.paper-card-lift:hover { translate: 0 -3px; box-shadow: 0 9px 20px rgba(63, 48, 21, .14); }
+}
+.paper-completion { position: fixed; z-index: 850; pointer-events: none; user-select: none; filter: drop-shadow(0 5px 12px rgba(46, 40, 20, .12)); }
+.paper-complete-check { width: 20px; height: 20px; color: var(--green-ink); }
+.paper-complete-lines { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--green-ink); stroke-width: 1.1; stroke-linecap: round; opacity: .65; pointer-events: none; }
+.paper-complete-stamp { color: var(--green-ink); border-color: var(--green-mid); }
+@media (prefers-reduced-motion: reduce) {
+  .paper-completion { display: none; }
+}

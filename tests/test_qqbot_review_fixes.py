@@ -77,8 +77,12 @@ class RuntimeFixTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.runtime.store,'release_batch',side_effect=sqlite3.OperationalError('still unavailable')):
             with self.assertRaises(sqlite3.IntegrityError): await self.runtime.reply_once()
         self.runtime.store.conn.execute('DROP TRIGGER fail_queue')
+        await self.runtime.reply_once()
+        self.assertEqual(self.runtime.store.counts(),{})
+        self.clock.advance(1)
         await self.runtime.reply_once();await self.runtime.send_once();await self.runtime.reply_once()
         self.assertEqual(len(self.transport.sent),1)
+        self.assertEqual(len(self.model.calls),1)
         self.assertFalse(self.runtime.store.pending())
 
     async def test_ambiguous_queue_commit_does_not_regenerate_or_send_twice(self):
@@ -89,6 +93,7 @@ class RuntimeFixTests(unittest.IsolatedAsyncioTestCase):
             raise sqlite3.OperationalError('connection lost after commit')
         with patch.object(self.runtime.store,'queue',side_effect=committed):
             with self.assertRaises(sqlite3.OperationalError): await self.runtime.reply_once()
+        self.clock.advance(1)
         await self.runtime.reply_once();await self.runtime.send_once();await self.runtime.send_once()
         self.assertEqual(len(self.model.calls),1);self.assertEqual(len(self.transport.sent),1)
 
@@ -180,11 +185,17 @@ class LegacyLedgerTests(unittest.TestCase):
             task=store.claim_send(103);store.finish_send(task['id'],'confirmed',104,'1')
             store.conn.execute('DROP TABLE reply_inputs')
             store.conn.execute('ALTER TABLE inbox DROP COLUMN claim_owner')
+            store.conn.execute('ALTER TABLE inbox DROP COLUMN generation_key')
+            store.conn.execute('DROP TABLE reminder_generation')
+            store.conn.execute('DROP TABLE reminder_enqueue_attempts')
             store.conn.execute("DELETE FROM meta WHERE key='reply_links_v1'");store.close()
             for _ in range(2):
                 upgraded=QQStore(path,'scope')
                 try:
                     upgraded.recover();batch=upgraded.batch(105,0,10)
+                    self.assertIsNone(batch[0]['generation_key'])
+                    self.assertEqual(upgraded.conn.execute('SELECT count(*) FROM reminder_generation').fetchone()[0],0)
+                    self.assertEqual(upgraded.conn.execute('SELECT count(*) FROM reminder_enqueue_attempts').fetchone()[0],0)
                     self.assertEqual([r['content'] for r in upgraded.batch_history(batch,30)],['A','answer A','B'])
                     self.assertEqual(upgraded.conn.execute('SELECT count(*) FROM reply_inputs').fetchone()[0],1)
                 finally: upgraded.close()

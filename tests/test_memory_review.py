@@ -194,18 +194,25 @@ class PersistenceTests(unittest.TestCase):
             "id": 42,
             "continuity_type": "moment",
             "status": "pending",
+            "source": "orangechat_plugin",
             "content": "用户喜欢清晨散步。",
             "title": "清晨",
             "tags": ["清晨"],
             "importance": 7,
         }
+        client = _Client(
+            result={"request": {"id": 42, "status": "approved", "memory_id": 77}},
+            request_rows=[selected],
+        )
         with (
             patch(f"{MODULE}.list_reviewable_memory_requests", return_value=[selected]),
-            patch(f"{MODULE}.review_memory_request", return_value={"status": "approved"}) as review,
+            patch(f"{MODULE}._server_writes_allowed", return_value=True),
+            patch(f"{MODULE}.get_client", return_value=client),
+            patch(f"{MODULE}.review_memory_request", wraps=review_memory_request) as review,
         ):
             result = review_ai_memory_request("assistant-1", 42, {"action": "approve"})
         self.assertEqual(result["status"], "approved")
-        self.assertEqual(review.call_args.kwargs["reviewed_by"], "orangechat_ai")
+        self.assertEqual(client.rpc_payload["p_reviewed_by"], "mcp_ai")
         self.assertEqual(review.call_args.kwargs["allowed_types"], ("moment", "thread", "inside_joke"))
         self.assertEqual(review.call_args.args[1]["content"], selected["content"])
 

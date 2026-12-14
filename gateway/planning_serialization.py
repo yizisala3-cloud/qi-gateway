@@ -105,6 +105,8 @@ def serialize_occurrence(occ: dict[str, Any], task: dict[str, Any], now: datetim
         "sort_order": occ.get("sort_order", 0),
         "is_fixed": occ.get("is_fixed", False),
         "estimated_time_source": occ.get("estimated_time_source"),
+        "user_est_start_at": occ.get("user_est_start_at"),
+        "user_est_end_at": occ.get("user_est_end_at"),
         "fixed_source": occ.get("fixed_source"),
         "schedule_managed": occ.get("schedule_managed"),
         "is_limited": occ.get("is_limited", False),

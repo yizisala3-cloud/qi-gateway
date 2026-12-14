@@ -140,7 +140,7 @@ class NotificationFixture {
 const documentListeners = new Map();
 globalThis.document = {
   body: new Element(), scrollingElement: new Element(), createElement: () => new Element(),
-  activeElement: null, querySelector: () => null,
+  activeElement: null, querySelector: () => null, querySelectorAll: () => [],
   addEventListener(name, fn) {
     if (!documentListeners.has(name)) documentListeners.set(name, new Set());
     documentListeners.get(name).add(fn);
@@ -165,7 +165,8 @@ globalThis.window = {
 };
 globalThis.Audio = AudioFixture;
 globalThis.Notification = NotificationFixture;
-globalThis.Node = { DOCUMENT_POSITION_PRECEDING: 2 };
+globalThis.Node = class NodeFixture { static DOCUMENT_POSITION_PRECEDING = 2; };
+globalThis.NodeList = Array;
 globalThis.localStorage = { getItem: () => '', setItem() {}, removeItem() {} };
 globalThis.setInterval = (fn, ms) => {
   const id = ++intervalId;
@@ -430,15 +431,26 @@ const checks = {
     assert.equal(typeof reminderModule.createPlanningReminder, 'function');
     assert.equal(typeof readsModule.createPlanningReads, 'function');
     assert.equal(ui.ASSET_VERSION, version);
+    const moduleVersions = {
+      'planning_qq_reminders.js': '20261101-reminders-r1',
+      'planning_summaries.js': '20261111-r14',
+      'planning_goals.js': '20261112-r12',
+      'planning_goal_estimate.js': '20261112',
+      'planning_goal_daily_notes.js': '20261112-r4',
+    };
     for (const file of [
       'pages/planning.js', 'lib/planning_display.js', 'lib/planning_task_form.js',
       'lib/planning_dialogs.js', 'lib/planning_sort.js', 'lib/planning_reminder.js', 'lib/planning_reads.js',
       'lib/retro_time.js', 'lib/retro_select.js', 'lib/cycle_settings.js', 'lib/planning_sync.js', 'lib/planning_time.js',
+      'lib/planning_active_reminders.js', 'lib/planning_summaries.js', 'lib/planning_goals.js',
+      'lib/planning_goal_estimate.js', 'lib/planning_goal_daily_notes.js',
     ]) {
       const source = await readFile(join(workspace, 'admin/js', file), 'utf8');
       const imports = [...source.matchAll(/(?:import\s[^;]*?from\s*)['"]([^'"]+)['"]/g)];
       for (const [, specifier] of imports) {
-        assert.equal(specifier.split('?v=')[1], version, `${file}: ${specifier}`);
+        const [target, referenced] = specifier.split('?v=');
+        const expected = moduleVersions[target.split('/').at(-1)] || version;
+        assert.equal(referenced, expected, `${file}: ${specifier}`);
         await import(new URL(specifier, moduleUrl(file)));
       }
     }

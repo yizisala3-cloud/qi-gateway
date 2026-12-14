@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
+from functools import partial
 
 import httpx
 from starlette.applications import Starlette
@@ -46,7 +47,6 @@ from .logging_events import (
 from .memo_api import memo_api_routes
 from .memo import run_trash_maintenance
 from .memory_digest_api import memory_digest_routes
-from .memory_request_api import memory_request_routes
 from .memory_review_api import memory_review_routes
 from .memory_mcp import memory_mcp, memory_mcp_http_app
 from .planning import run_maintenance as run_planning_maintenance
@@ -66,9 +66,11 @@ from .request_context import (
 from . import db
 from . import logging_events
 from . import log_settings
-from .qqbot import qqbot_routes
+from .qqbot import QQRuntime, qqbot_routes
 from .qqbot_settings import QQSettings, qqbot_settings_routes
 from .qqbot_login import QQLogin, qqbot_login_routes
+from .qqbot_planning_api import planning_qq_routes
+from .qqbot_reminder_api import reminder_routes
 from . import sky_settings
 from .sky_delivery import DeliveryError, validate_delivery, publish_delivery
 
@@ -560,8 +562,7 @@ async def status(request: Request):
         "last_digest_run": _last_digest_run,
         "rumination_configured": _rumination_configured(),
         "last_heat_decay_date": _last_heat_decay_date,
-        "memory_plugin_configured": bool(cfg.MEMORY_PLUGIN_TOKEN),
-        "memory_mcp_configured": bool(cfg.MCP_MEMORY_TOKEN),
+        "memory_mcp_configured": bool(cfg.MCP_MEMORY_TOKEN.strip() and cfg.MEMORY_ASSISTANT_ID.strip()),
         "todo_plugin_configured": bool(cfg.TODO_PLUGIN_TOKEN),
         "sky_delivery_protocol": 1,
         "sky_access_control": 2,
@@ -598,12 +599,18 @@ async def lifespan(app):
         http2=True,
         limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
     )
+    # Private QQ model writes need their own connection and a lease check
+    # after pool admission, before any request bytes are queued.
+    qq_reply_client = httpx.AsyncClient(
+        http2=False, limits=httpx.Limits(max_connections=1,max_keepalive_connections=1),
+    )
     log.info("网关启动 Phase 4.5 Memory Digest | 模型按用途独立选择")
     daily_task = track_task(daily_task_loop())
     planning_task = track_task(planning_loop())
     memo_task = track_task(memo_maintenance_loop())
     try:
-        app.state.qqbot_settings = QQSettings(app,http_client)
+        app.state.qqbot_settings = QQSettings(app,http_client,
+            runtime_factory=partial(QQRuntime,reply_client=qq_reply_client))
         app.state.qqbot_login = QQLogin(app.state.qqbot_settings)
         await app.state.qqbot_settings.startup()
         async with memory_mcp.session_manager.run():
@@ -628,7 +635,10 @@ async def lifespan(app):
                 log.exception('QQ配置服务关闭时清理失败')
             app.state.qqbot_settings = None
             app.state.qqbot = None
-        await http_client.aclose()
+        try:
+            await qq_reply_client.aclose()
+        finally:
+            await http_client.aclose()
         bg_executor.shutdown(wait=False)
         # §36：先停止接收新事件，再做有时间上限的 flush；绝不因日志队列
         # 阻止网关关闭。
@@ -654,10 +664,11 @@ _routes.extend(eventide_admin_routes)
 _routes.extend(log_api_routes)
 _routes.extend(log_settings_routes)
 _routes.extend(memory_digest_routes)
-_routes.extend(memory_request_routes)
 _routes.extend(memory_review_routes)
 _routes.extend(todo_routes)
 _routes.extend(planning_api_routes)
+_routes.extend(planning_qq_routes)
+_routes.extend(reminder_routes)
 _routes.extend(memo_api_routes)
 _routes.extend(qqbot_routes)
 _routes.extend(qqbot_settings_routes)
@@ -678,9 +689,8 @@ if os.path.isdir(_admin_dir):
     _routes.append(Mount("/admin", app=NoCacheStaticFiles(directory=_admin_dir, html=True), name="admin"))
     log.info(f"Admin panel mounted at /admin (dir={_admin_dir})")
 
-# The SDK owns the exact /mcp Streamable HTTP route. This catch-all mount is
-# deliberately last so it cannot shadow gateway, admin, memory, or todo paths.
-_routes.append(Mount("/", app=memory_mcp_http_app, name="memory-mcp"))
+# Limit MCP authentication to its protocol endpoint.
+_routes.append(Route("/mcp", endpoint=memory_mcp_http_app, name="memory-mcp"))
 
 app = Starlette(
     routes=_routes,

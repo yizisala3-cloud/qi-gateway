@@ -1,11 +1,11 @@
 // Instance dialogs: form-local inputs and timeout retry identity stay in their closures.
-import { gw } from '../api.js?v=20261027-note-latency-r3';
-import { modal, toast, errorBlock, esc, icon } from '../ui.js?v=20261027-note-latency-r3';
-import { createRetroTimeField } from './retro_time.js?v=20261027-note-latency-r3';
-import { createPlanningActions } from './planning_actions.js?v=20261027-note-latency-r3';
-import { toShanghaiInput, fromShanghaiInput } from './planning_time.js?v=20261027-note-latency-r3';
+import { gw } from '../api.js?v=20261029-qq-planning-r2';
+import { modal, toast, errorBlock, esc, icon } from '../ui.js?v=20261029-qq-planning-r2';
+import { createRetroTimeField } from './retro_time.js?v=20261029-qq-planning-r2';
+import { createPlanningActions } from './planning_actions.js?v=20261029-qq-planning-r2';
+import { toShanghaiInput, fromShanghaiInput } from './planning_time.js?v=20261029-qq-planning-r2';
 
-import { sendOccurrenceCommand, pendingOccurrenceCommand } from './planning_commands.js?v=20261027-note-latency-r3';
+import { sendOccurrenceCommand, pendingOccurrenceCommand } from './planning_commands.js?v=20261029-qq-planning-r2';
 
 function initDialogTimes(root) {
   root.querySelectorAll('.retro-time[data-retro-for]').forEach(host => {
@@ -268,7 +268,7 @@ export function createPlanningDialogs({
         title: '修改预估时间',
         body: `<div class="field"><label>预估开始</label><div class="retro-time" data-retro-for="planning-estimate-start" data-retro-value="${esc(toShanghaiInput(occ.est_start))}"></div></div>
           <div class="field"><label>预估结束（可选）</label><div class="retro-time" data-retro-for="planning-estimate-end" data-retro-value="${esc(toShanghaiInput(occ.est_end))}"></div></div>
-          <p class="field-hint">只修改本次预估安排。结束留空时按预估耗时计算；保存后作为人工固定时间，不改变未来待办的时段。</p>
+          <p class="field-hint" data-help-note="本次预估时间" data-help-anchor=".modal-head h3">只修改本次预估安排。结束留空时按预估耗时计算；保存后作为人工固定时间，不改变未来待办的时段。</p>
           <p class="field-hint" data-time-feedback role="status"></p>`,
         footer: '<button class="btn btn-secondary" data-cancel>取消</button><button class="btn btn-primary" data-ok>保存</button>',
       });
@@ -285,6 +285,8 @@ export function createPlanningDialogs({
           await gw(`/admin/api/planning/occurrences/${id}`, { method: 'PATCH',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
               est_start: fromShanghaiInput(start, originalStart), ...(end ? { est_end: fromShanghaiInput(end, originalEnd) } : {}),
+              explicit_est_start: start !== toShanghaiInput(originalStart),
+              ...(end ? { explicit_est_end: end !== toShanghaiInput(originalEnd) } : {}),
             }) });
         } catch (error) {
           save.disabled = false;
@@ -309,7 +311,7 @@ export function createPlanningDialogs({
         body: `
           <div class="field"><label>实际开始</label><div class="retro-time" data-retro-for="planning-backfill-start" data-retro-value="${esc(toShanghaiInput(occ.actual_start))}"></div></div>
           <div class="field"><label>实际结束</label><div class="retro-time" data-retro-for="planning-backfill-end" data-retro-value="${esc(toShanghaiInput(occ.actual_end))}"></div></div>
-          <p class="muted text-sm" data-help-note="实际时间">留空即清除该时间；同时有起止时自动计算实际耗时，预估耗时独立保留。</p>`,
+          <p class="muted text-sm" data-help-note="实际时间" data-help-anchor=".modal-head h3">留空即清除该时间；同时有起止时自动计算实际耗时，预估耗时独立保留。</p>`,
         footer: `<button class="btn btn-secondary" data-cancel>取消</button>
                  <button class="btn btn-primary" data-ok>保存</button>`,
       });

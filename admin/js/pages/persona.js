@@ -1,8 +1,9 @@
 // pages/persona.js - 人设与规则：人设 / 用户资料 / 互动规则
-import { esc, gw } from '../api.js?v=20261027-note-latency-r3';
-import { loading, tag, toast, modal, delegate, icon } from '../ui.js?v=20261027-note-latency-r3';
-import { createMemoryBrowser } from './_memory_browser.js?v=20261027-note-latency-r3';
+import { esc, gw } from '../api.js?v=20261029-qq-planning-r2';
+import { loading, tag, toast, modal, delegate, icon } from '../ui.js?v=20261029-qq-planning-r2';
+import { createMemoryBrowser } from './_memory_browser.js?v=20261029-qq-planning-r2';
 import { preservePersonaText } from '../lib/persona_text.js?v=20261028-persona-fixes-r1';
+import { bindCharacterCount } from '../lib/inline_stats.js?v=20261029-qq-planning-r2';
 
 const VIEW_TABS = [
   { key: 'persona', label: '人设' },
@@ -154,19 +155,19 @@ export default {
     const { root, close } = modal({
       title: `${creating ? '新增' : '编辑'}${channelName}人设`,
       body: `<div class="field"><label for="persona-name">人设名称</label><input id="persona-name" maxlength="200"></div>
-        <div class="field"><label for="${textareaId}">提示词内容</label><textarea id="${textareaId}" rows="16" class="mono"></textarea></div>
-        <p class="muted text-sm">${creating ? '新建后默认停用，填写正文后可启用。' : '仅当这份人设启用时用于' + channelName + '后续的新回复。'}</p>
+        <div class="field"><label for="${textareaId}">提示词内容</label><textarea id="${textareaId}" rows="16"></textarea></div>
+        <p class="muted text-sm" data-help-note="人设生效范围">${creating ? '新建后默认停用，填写正文后可启用。' : '仅当这份人设启用时用于' + channelName + '后续的新回复。'}</p>
         <p class="text-sm" id="channel-persona-error" role="alert"></p>
         <div id="channel-persona-recovery" hidden>
           <button class="btn btn-secondary btn-sm" data-reload>重新读取（保留草稿）</button>
           <div id="channel-persona-conflict" hidden>
             <p class="text-sm">已保存的内容有其他修改。当前草稿已保留，请核对后选择。</p>
-            <p class="text-sm" id="channel-persona-latest-name"></p><div class="field"><label for="channel-persona-latest">最新已保存内容</label><textarea id="channel-persona-latest" rows="6" class="mono" readonly></textarea></div>
+            <p class="text-sm" id="channel-persona-latest-name"></p><div class="field"><label for="channel-persona-latest">最新已保存内容</label><textarea id="channel-persona-latest" rows="6" readonly></textarea></div>
             <button class="btn btn-secondary btn-sm" data-use-latest>使用最新内容（替换当前草稿）</button>
             <button class="btn btn-secondary btn-sm" data-overwrite>用当前草稿覆盖此版本</button>
           </div>
         </div>`,
-      footer: '<button class="btn btn-secondary" data-cancel>取消</button><button class="btn btn-primary" data-save>保存</button>',
+      footer: '<span class="inline-stat inline-stat-small persona-content-count" data-content-count></span><button class="btn btn-secondary" data-cancel>取消</button><button class="btn btn-primary" data-save>保存</button>',
       onMaskClose: () => { if (!saving) close(); },
       onDismiss: () => { if (this.editorClose === close) this.editorClose = null; },
     });
@@ -175,6 +176,7 @@ export default {
     const nameInput = root.querySelector('#persona-name');
     nameInput.value = p.name;
     const text = preservePersonaText(textarea, p.content);
+    const updateCharacterCount = bindCharacterCount(textarea, root.querySelector('[data-content-count]'));
     const feedback = root.querySelector('#channel-persona-error');
     const recovery = root.querySelector('#channel-persona-recovery');
     const conflictPanel = root.querySelector('#channel-persona-conflict');
@@ -239,6 +241,7 @@ export default {
       isNew = false;
       nameInput.value = p.name;
       text.replace(p.content);
+      updateCharacterCount();
       clearRecovery();
       feedback.textContent = '已使用最新内容替换当前草稿，可继续编辑。';
     };

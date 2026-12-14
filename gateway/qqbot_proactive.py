@@ -56,7 +56,7 @@ def classify_failure(exc):
         code = 'auth_failed'
     elif status == 429:
         code = 'rate_limited'
-    elif isinstance(exc, httpx.TimeoutException):
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         code = 'timeout'
     elif isinstance(exc, httpx.RequestError):
         code = 'network'

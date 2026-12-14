@@ -15,6 +15,7 @@ const goals = await import(pathToFileURL(join(workspace, 'admin/js/lib/planning_
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { resolve, promise }; };
 const ok = body => ({ ok: true, json: async () => body });
 const conflict = () => ({ ok: false, status: 409, statusText: 'Conflict', json: async () => ({ error: '目标已被修改' }) });
+const unavailable = () => ({ ok: false, status: 503, json: async () => ({ error: 'synthetic refresh failure' }) });
 const goal = (id = 1, content = '短目标') => ({ id, content, target_value: '1.5', unit: '页', planned_count: 10,
   executed_count: 0, percentage: 0, achieved: false, version: 1,
   current_link: { task_id: 5, task_type: 'daily', task_content: '每日阅读' }, history: [] });
@@ -161,7 +162,8 @@ for (const outcome of ['success', 'unknown', 'rejected']) {
   for (const [selector, value] of [['#goal-content', '回执等待'], ['#goal-value', '1.5'], ['#goal-unit', 'h'], ['#goal-planned', '5']]) editor.querySelector(selector).value = value;
   const write = deferred(); let acknowledged = false;
   f.setRespond(request => request.options.method ? write.promise
-    : ok([goal(), goal(2, '其它目标'), ...(acknowledged ? [goal(3, '回执等待')] : [])]));
+    : request.url.endsWith('/goals/3') ? ok(goal(3, '回执等待'))
+      : ok([goal(), goal(2, '其它目标'), ...(acknowledged ? [goal(3, '回执等待')] : [])]));
   const saving = editor.querySelector('[data-save]').onclick(); await settle();
   editor.querySelector('[data-cancel]').onclick();
   f.controller.hide(); await f.controller.show();
@@ -182,7 +184,7 @@ for (const outcome of ['success', 'unknown', 'rejected']) {
   if (outcome === 'unknown') {
     assert.ok(!toasts().some(text => text.includes('原操作已确认')), 'an unknown result cannot become a success');
     const original = f.requests.find(r => r.options.method);
-    f.setRespond(request => request.options.method ? ok(goal(3)) : ok([goal(3)]));
+    f.setRespond(request => request.options.method || request.url.endsWith('/goals/3') ? ok(goal(3)) : ok([goal(3)]));
     f.host.querySelector('[data-goal-act="recover"]').click(); await settle();
     const writes = f.requests.filter(r => r.options.method);
     assert.equal(writes.length, 2);
@@ -197,7 +199,7 @@ for (const outcome of ['success', 'unknown', 'rejected']) {
 // the full-text action; the browser suite verifies actual narrow-screen clips.
 {
   const f = fixture(); await f.controller.show(); f.fire('select');
-  assert.ok(f.detail.html.includes('data-goal-act="full"'));
+  assert.ok(f.detail.title.includes('data-goal-act="full"'));
   f.dispose();
 }
 {
@@ -223,16 +225,86 @@ for (const outcome of ['success', 'unknown', 'rejected']) {
   editor.querySelector('#goal-unit').value = '页';
   editor.querySelector('#goal-planned').value = '3';
   const refresh = deferred();
-  f.setRespond(request => request.options.method ? ok(goal(3)) : refresh.promise);
+  f.setRespond(request => request.options.method || request.url.endsWith('/goals/3') ? ok(goal(3, '及时反馈')) : refresh.promise);
   let finished = false;
   const saved = editor.querySelector('[data-save]').onclick().then(() => { finished = true; });
   await settle();
   assert.equal(finished, true, 'confirmed save must not wait for list refresh');
   assert.ok(toasts().includes('目标已保存'));
   assert.equal(editor.isConnected, false);
+  assert.ok(f.host.textContent.includes('及时反馈'));
   refresh.resolve({ ok: false, status: 503, json: async () => ({ error: 'synthetic refresh failure' }) });
   await saved; await settle();
   assert.ok(f.host.textContent.includes('目标读取失败'));
+  f.dispose();
+}
+
+{
+  const f = fixture(); await f.controller.show(); f.fire('select'); f.fire('adjust'); await settle();
+  const editor = document.querySelector('.modal');
+  editor.querySelector('#goal-count').value = '10';
+  const refresh = deferred();
+  f.setRespond(request => request.options.method
+    ? ok({ ...goal(), executed_count: 10, percentage: 100, achieved: true, version: 2 }) : refresh.promise);
+  await editor.querySelector('[data-save]').onclick();
+  const count = section => f.host.querySelector(`[data-goal-section="${section}"]`).querySelector('.plan-count').textContent;
+  assert.deepEqual([count('progress'), count('done')], ['1', '1'], 'the saved goal moves before the list responds');
+  assert.equal(f.detail, null);
+  refresh.resolve({ ok: false, status: 503, json: async () => ({ error: 'synthetic refresh failure' }) });
+  await settle();
+  assert.ok(f.host.textContent.includes('目标读取失败'));
+  assert.deepEqual([count('progress'), count('done')], ['1', '1']);
+  f.host.querySelector('[data-goal-section="done"]').click();
+  assert.ok(f.host.textContent.includes('10/10'));
+  f.dispose();
+}
+
+// A later adjustment or automatic contribution read must win over an old replay.
+for (const version of [2, 3]) {
+  const op = goals.createGoalOperation('adjust', 1, { executed_count: 10, expected_version: 1 });
+  const f = fixture({ operations: [op] });
+  const unavailable = { ok: false, status: 503, json: async () => ({ error: 'synthetic refresh failure' }) };
+  f.setRespond(() => ok([{ ...goal(), version, executed_count: 9, percentage: 90 }]));
+  await f.controller.show();
+  f.setRespond(request => request.options.method
+    ? ok({ ...goal(), version: 2, executed_count: 10, percentage: 100, achieved: true }) : unavailable);
+  f.host.querySelector('[data-goal-act="recover"]').click();
+  await settle();
+  assert.ok(toasts().includes('原操作已确认'));
+  assert.ok(f.host.textContent.includes('9/10'));
+  assert.ok(!f.host.textContent.includes('10/10'));
+  f.dispose();
+}
+// A POST retry must show the confirmed goal even if the collection stays down.
+{
+  const op = goals.createGoalOperation('create', null, {});
+  const f = fixture({ operations: [op] }); await f.controller.show();
+  const created = goal(3, '重试新建的目标');
+  f.setRespond(request => request.options.method || request.url.endsWith('/goals/3') ? ok(created) : unavailable());
+  f.host.querySelector('[data-goal-act="recover"]').click();
+  await settle();
+  assert.ok(f.host.textContent.includes(created.content), 'a confirmed retry adds its card despite a failed list read');
+  f.dispose();
+}
+
+// The delayed first POST response can arrive after a different tab deleted its row.
+{
+  const f = fixture(); await f.controller.show(); f.fire('create'); await settle();
+  const editor = document.querySelector('.modal');
+  for (const [selector, value] of [['#goal-content', '已删除的目标'], ['#goal-value', '1'], ['#goal-unit', '页'], ['#goal-planned', '1']]) editor.querySelector(selector).value = value;
+  const write = deferred(), refresh = deferred(), created = goal(3, '已删除的目标');
+  f.setRespond(request => request.options.method ? write.promise : ok([created, goal()]));
+  const saving = editor.querySelector('[data-save]').onclick();
+  await settle(); await f.controller.refresh();
+  assert.ok(f.host.textContent.includes(created.content));
+  f.setRespond(() => ok([goal()]));
+  await f.controller.refresh();
+  f.setRespond(request => request.url.endsWith('/goals/3')
+    ? { ok: false, status: 404, json: async () => ({ error: '目标已删除' }) } : refresh.promise);
+  write.resolve(ok(created));
+  await saving;
+  assert.ok(!f.host.textContent.includes(created.content), 'a late create receipt must not revive a deleted card');
+  refresh.resolve(ok([goal()]));
   f.dispose();
 }
 process.stdout.write('goal race regressions passed\n');

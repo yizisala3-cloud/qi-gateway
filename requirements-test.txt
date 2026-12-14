@@ -5,6 +5,8 @@
 # IsolatedAsyncioTestCase，pytest 原生支持，不需要 pytest-asyncio）。
 # 2026-10 实际验证版本 9.1.1。
 pytest>=8
+# PostgREST TLS 回归用它生成本地证书，缺少时测试必须报错。
+cryptography
 # quickjs 让前端纯函数模块（admin/js/lib/absorb_display.js）在无 Node 环境
 # 下被测试真实执行；未安装时相关测试明确 skip。
 quickjs>=1.19 ; python_version >= "3.8"

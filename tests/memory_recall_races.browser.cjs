@@ -47,6 +47,9 @@ const server = http.createServer(async (req, res) => {
       await page.route('**/status', handler => handler.fulfill({ json: { status: 'ok' } }));
       await page.route('**/admin/api/**', async handler => {
         const url = new URL(handler.request().url());
+        if (url.pathname.endsWith('/admin/api/auth')) {
+          await handler.fulfill({ json: { authenticated: true } }); return;
+        }
         if (isDetail(url)) detailReads++;
         if (!gated && gate?.(url)) {
           gated = true;

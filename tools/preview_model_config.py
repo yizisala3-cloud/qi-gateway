@@ -82,7 +82,7 @@ def main():
             setattr(cfg, name, "")
     cfg.SUPABASE_URL = ""
     cfg.GATEWAY_TOKEN = "local-model-preview"
-    cfg.MEMORY_PLUGIN_TOKEN = "preview-synthetic-plugin-token"
+    cfg.MCP_MEMORY_TOKEN = "preview-synthetic-mcp-token"
     cfg.GATEWAY_KEY_REF_SECRET = "preview-key-reference-secret-0000000000000000"
     for prefix in ("UPSTREAM", "ANALYSIS", "CONTINUITY", "RUMINATION"):
         setattr(cfg, prefix + "_BASE_URL", "https://example.invalid/v1")

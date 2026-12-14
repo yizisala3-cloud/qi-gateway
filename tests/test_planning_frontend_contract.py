@@ -37,7 +37,8 @@ REMINDER = ROOT / 'admin/js/lib/planning_reminder.js'
 MEMO = ROOT / 'admin/js/lib/planning_memo.js'
 READS = ROOT / 'admin/js/lib/planning_reads.js'
 GOALS = ROOT / 'admin/js/lib/planning_goals.js'
-PLANNING_MODULES = (DISPLAY, TASK_FORM, DIALOGS, SORT, REMINDER, MEMO, READS, GOALS)
+SUMMARIES = ROOT / 'admin/js/lib/planning_summaries.js'
+PLANNING_MODULES = (DISPLAY, TASK_FORM, DIALOGS, SORT, REMINDER, MEMO, READS, GOALS, SUMMARIES)
 STYLE = ROOT / "admin" / "css" / "style.css"
 CREDITS = ROOT / "admin" / "assets" / "audio" / "CREDITS.md"
 
@@ -103,24 +104,19 @@ class PlanningPageContractTests(unittest.TestCase):
             with self.subTest(section=section_id):
                 self.assertIn(f'id="{section_id}"', self.page)
 
-    def test_top_tabs_five_items_with_region_icons(self):
-        # BUG-16：工具栏下方一条 .tabs，沿用原区域图标，同一时刻只显示激活区域；
-        # 备忘录一期（2026-10-02）：页签顺序 当前待办/全部待办/备忘录/长期目标/每日总结
+    def test_top_tabs_keep_order_and_region_icons(self):
         match = re.search(r'<div class="tabs" id="planning-tabs"[^>]*>(.*?)</div>', self.page, re.S)
         self.assertIsNotNone(match, "planning page must render the top .tabs bar")
         block = match.group(1)
-        for tab_key, icon_name in (
-            ("today", "calendar"), ("all", "inbox"), ("memo", "feather"),
+        tabs = (
+            ("today", "calendar"), ("all", "inbox"), ("reminders", "clock"), ("memo", "feather"),
             ("goals", "star"), ("summary", "journal"),
-        ):
+        )
+        self.assertEqual(re.findall(r'data-tab="([^"]+)"', block), [key for key, _ in tabs])
+        for tab_key, icon_name in tabs:
             with self.subTest(tab=tab_key):
-                self.assertIn(f'data-tab="{tab_key}"', block)
                 self.assertIn(f"icon('{icon_name}')", block)
-        self.assertEqual(block.count('class="tab'), 5)
-        # 默认激活「当前待办」；备忘录位于全部待办与长期目标之间
         self.assertIn('<button class="tab active" data-act="plan-tab" data-tab="today"', block)
-        self.assertLess(block.index('data-tab="all"'), block.index('data-tab="memo"'))
-        self.assertLess(block.index('data-tab="memo"'), block.index('data-tab="goals"'))
 
     def test_today_subtabs_three_sections_default_progress(self):
         # BUG-16c：「当前待办」页签内 .subtabs 二级页签，默认进度中，切换只显示对应列表
@@ -170,14 +166,12 @@ class PlanningPageContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.page)
 
-    def test_placeholder_regions_are_marked_not_available(self):
-        # 长期目标已接入，只有每日总结仍预留。
+    def test_goals_and_summary_have_active_entry_points(self):
         self.assertNotIn("二期接入", self.page)
         self.assertIn('data-goals-root', self.page)
         self.assertIn('data-goal-act="create"', self.page)
-        self.assertIn("三期接入", self.page)
-        self.assertIn("暂未接入", self.page)
-        self.assertEqual(self.page.count('<button class="btn btn-secondary" disabled>'), 3)
+        self.assertNotIn("三期接入", self.page)
+        self.assertIn("createPlanningSummaries(root.querySelector('#planning-summary'))", self.page)
 
     def test_page_calls_planning_endpoints(self):
         for call in (
@@ -670,11 +664,18 @@ class PlanningNavigationContractTests(unittest.TestCase):
         version_sources = self.routes + self.page + "\n".join(
             path.read_text(encoding="utf-8")
             for path in (*PLANNING_MODULES, RETRO_TIME, RETRO_SELECT, CYCLE_SETTINGS))
-        version_refs = re.findall(r"\?v=([0-9a-z-]+)", version_sources)
-        # routes.js 不带版本串；planning.js 的 import 版本必须与 ui.js 一致
+        version_refs = re.findall(r"([\w.-]+\.js)\?v=([0-9a-z-]+)", version_sources)
+        versioned_modules = {
+            "planning_qq_reminders.js": "20261101-reminders-r1",
+            "planning_active_reminders.js": "20261101-reminders-r17",
+            "planning_summaries.js": "20261111-r14",
+            "planning_goals.js": "20261112-r12",
+            "planning_goal_estimate.js": "20261112",
+            "planning_goal_daily_notes.js": "20261112-r4",
+        }
         self.assertTrue(version_refs, "planning.js should pin import versions")
-        for ref in version_refs:
-            self.assertEqual(ref, version)
+        for module, ref in version_refs:
+            self.assertEqual(ref, versioned_modules.get(module, version), module)
         index_html = (ROOT / "admin" / "index.html").read_text(encoding="utf-8")
         self.assertIn(f"?v={version}", index_html)
         app_js = (ROOT / "admin" / "js" / "app.js").read_text(encoding="utf-8")

@@ -1,5 +1,5 @@
 // Login polling owns only this panel; settings inputs keep their current edits.
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
 
 const LABELS = {
   disabled: '已关闭', unknown: '状态未知', unconfigured: '扫码恢复未配置', connected: '已连接',

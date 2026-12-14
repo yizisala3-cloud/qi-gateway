@@ -8,7 +8,7 @@
 
 2026-10-26 10:10复审后核验：受审模型切换修复版已实际运行，39份受审源码、137份运行文件及29份正式静态资源匹配，容器healthy；QQ已连接，主动消息仍关闭。没有待部署差异或新SQL，本轮未重复重启服务。详见[正式部署确认](codex/审查日志/模型配置/部署确认-26.10.26.10.10/核验记录.md)。
 
-记忆系统、连续感总结、Eventide、待办读写闭环和 MCP 记忆工具已实现。旧积温、网关标签定时器、旧主动消息库存投递链和 OrangeChat 客户端兼容插件层已经退役；`/v1/memory-requests*`、`/v1/todos*` 端点与对应 Token 继续保留。
+记忆系统、连续感总结、Eventide、待办读写闭环和 MCP 记忆工具已实现。外部 AI 通过 `/mcp` 写入和审核记忆。旧积温、网关标签定时器、旧主动消息库存投递链和 OrangeChat 兼容插件层已经退役。待办继续通过 `/v1/todos*` 提供服务。
 
 普通聊天的网关上下文使用独立的补充 system 消息追加，原 system prompt 内容始终保持不变。
 
@@ -65,13 +65,13 @@ NapCat 使用 `/data/qi-napcat/compose.yaml`，QQ 登录与 NapCat 配置持久�
 | `SUPABASE_URL` | Supabase 项目地址 |
 | `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | 仅服务端使用的 Supabase 写入密钥 |
 | `SUPABASE_KEY` | 兼容用 publishable/anon key，不用于主动记忆写入 |
-| `MEMORY_PLUGIN_TOKEN` | 记忆申请插件的独立鉴权 Token（插件源码已移除，端点保留） |
 | `MCP_MEMORY_TOKEN` | `/mcp` 远程记忆工具的独立 Bearer Token |
+| `MEMORY_ASSISTANT_ID` | MCP 写入与审核使用的角色 ID。原橘瓣用户应填写旧插件配置中的同一角色 ID |
 | `MEMORY_REQUEST_RATE_LIMIT` | 每个 assistant 每分钟最多提交的记忆申请数，默认 6 |
 | `TODO_PLUGIN_TOKEN` | 待办插件的独立鉴权 Token（插件源码已移除，端点保留） |
 | `TODO_REQUEST_RATE_LIMIT` | 单实例每分钟最多处理的待办插件请求数，默认 60 |
 | `RUMINATION_BASE_URL` / `RUMINATION_API_KEY` / `RUMINATION_MODEL` | 反刍连续感路径的独立提取模型；留空回退复用 `CONTINUITY_*` |
-| `RUMINATION_MAX_TOKENS` | 反刍文本提取最大输出 token 数，默认 8192 |
+| `RUMINATION_MAX_TOKENS` | 反刍文本提取最大输出 token 数，默认 100000 |
 | `RUMINATION_DAILY_HOUR` | 反刍每日调度小时（Asia/Shanghai），默认 6 点 |
 | `PORT` | 部署平台端口映射惯例保留；网关启动端口由 Dockerfile 固定为 8000，代码不读取 |
 
@@ -110,9 +110,6 @@ JWT，填入 `SUPABASE_SERVICE_ROLE_KEY`，`SUPABASE_SECRET_KEY` 留空。此 SD
 |------|------|------|
 | `/v1/chat/completions` | POST | 核心聊天接口，OpenAI 兼容 |
 | `/v1/models` | GET | 模型列表 |
-| `/v1/memory-requests` | POST | 手机客户端插件提交 pending 记忆申请（插件专用 Token） |
-| `/v1/memory-requests/reviewable` | POST | 列出当前 assistant 下 AI 可审核的低权重申请 |
-| `/v1/memory-requests/{id}/review` | POST | 手机客户端 AI 审核低权重申请；服务端再次限制分类 |
 | `/mcp` | Streamable HTTP | 标准 MCP 记忆工具（独立 MCP Token） |
 | `/v1/todos` | POST | 创建当前用户与角色范围内的待办（待办插件 Token） |
 | `/v1/todos/query` | POST | 查询今日、逾期或全部开放待办（待办插件 Token） |
@@ -131,7 +128,9 @@ JWT，填入 `SUPABASE_SERVICE_ROLE_KEY`，`SUPABASE_SECRET_KEY` 留空。此 SD
 
 模型配置已进入正式运行镜像，新增供应商／Key后可在同一页面直接选择并保存，无须每次刷新。跨版本浮层修复和正式资源交互验证见[本次发布记录](codex/代码修改日志/模型配置/跨版本浮层共享与新增Key即时切换-26.10.26.09.14.md)；线上浏览器保存验证使用隔离合成模型API，未切换用户真实绑定或调用真实模型。
 
-控制台“配置”分为“常规配置”和“API配置”。API 配置集中管理供应商、API 地址、多个带别名的 Key 和模型列表；日常聊天、QQ、光遇、记忆提取与分析、连续感总结、反刍分别选择供应商／Key／模型，共用供应商库。总结页和 QQ／光遇配置区提供对应入口。新建供应商不会自动切换已有用途；选择“使用现有配置”恢复该用途的环境配置。保存后的新调用生效，已经开始的调用保留原配置快照。本批不增加 Key 自动轮换或故障切换。
+控制台“配置”分为“常规配置”和“API配置”。API 配置集中管理供应商、API 地址、多个带别名的 Key 和模型列表；日常聊天、QQ、光遇、连续感总结、反刍分别选择供应商／Key／模型，共用供应商库。QQ／光遇配置区提供对应入口。新建供应商不会自动切换已有用途；选择“使用现有配置”恢复该用途的环境配置。保存后的新调用生效，已经开始的调用保留原配置快照。本批不增加 Key 自动轮换或故障切换。
+
+旧版记忆提取文本用途 `analysis` 已退役。已有模型配置中的旧用途绑定兼容读取，正常保存时清除该绑定，读取不会改写配置文件；供应商库、Key、修订号及现有用途绑定保留。其他用途已绑定的只读供应商 `env-analysis` 继续可用，因此保留 `ANALYSIS_MODEL` 作为兼容配置及共享向量工具的就绪校验项。
 
 向量模型独立列出且仅查看，继续使用原 `ANALYSIS_*` 地址／Key、`Qwen/Qwen3-Embedding-0.6B` 和1024维；调整文本分析服务不修改向量服务，不触发历史向量重建。非模型服务的插件 Token 仍在常规配置。
 
@@ -175,11 +174,17 @@ JWT，填入 `SUPABASE_SERVICE_ROLE_KEY`，`SUPABASE_SECRET_KEY` 留空。此 SD
 
 ## MCP 记忆工具
 
-推荐客户端通过官方 Python MCP SDK 提供的 Streamable HTTP 端点连接：URL 填 `https://你的域名/mcp`，自定义请求头填 `Authorization: Bearer <MCP_MEMORY_TOKEN>`。协议协商、初始化、ping、`tools/list`、`tools/call`、请求 ID、Content-Type/Accept 和标准工具错误由 SDK 处理。服务使用无持久会话模式，只暴露 `request_memory` 与 `review_memory_requests`。
+客户端使用 Streamable HTTP 连接 `https://你的域名/mcp`，自定义请求头填 `Authorization: Bearer <MCP_MEMORY_TOKEN>`。服务使用无持久会话模式，协议协商和工具调用由 Python MCP SDK 处理。MCP 工具按服务端配置的 `MEMORY_ASSISTANT_ID` 写入和审核。`/status` 的 `memory_mcp_configured` 在 Token 和角色 ID 均非空时为 `true`，写入能力通过实际工具调用验证。
 
-旧版 OrangeChat 兼容插件源码已从仓库移除（原 `orangechat_plugins/` 目录）；`/v1/memory-requests*` 端点与 `MEMORY_PLUGIN_TOKEN` 鉴权保持不变，MCP 是当前推荐的客户端接入方式。
+| 工具 | 用途 |
+| --- | --- |
+| `remember_moment`、`remember_thread`、`remember_inside_joke` | 记录片段、持续线索或共同玩笑 |
+| `propose_episode`、`propose_profile`、`propose_interaction_rule` | 提交事件、用户资料或互动规则，由用户审核 |
+| `review_memory_requests` | 列出或审核该角色下符合 AI 审核条件的待审申请 |
 
-`moment/thread/inside_joke` 经完整校验、去重和版本处理后，在单个数据库事务中直接成为正式记忆；`episode/profile/interaction_rule` 强制进入 pending，由用户审核。客户端请求头不能改变这个分类边界。MCP 申请保留 `memory_requests.source=mcp_memory`，历史插件申请保留 `orangechat_plugin`（历史数据值），正式记忆按既有规则使用 `ai_tool_request`（自动总结审核结果保留 `daily_digest`）。
+`moment/thread/inside_joke` 在召回场景非空且向量生成成功后，经校验、去重和版本处理，在单个事务中写成正式记忆。缺少场景或向量生成失败时转为待审。MCP 申请记录为 `memory_requests.source=mcp_memory`。历史插件申请保留来源值 `orangechat_plugin`，可在控制台继续处理，同一角色下符合条件的申请也可由 MCP 审核。
+
+新的 MCP 直接写入和 AI 审核使用操作者标识 `mcp_ai`。已有审核记录沿用原标识。
 
 进度、状态、位置等可变事实可以使用 `update_mode=replace` 和稳定的 ASCII `memory_key`。审核通过后，新版本会原子启用，旧版本仅软失效，并通过 `supersedes_memory_id` / `superseded_by_memory_id` 保留双向替代关系；过期申请不得反向覆盖较新的已审核版本。普通相似内容默认仍是独立候选，不会仅凭相似度自动覆盖。
 
@@ -197,11 +202,11 @@ JWT，填入 `SUPABASE_SERVICE_ROLE_KEY`，`SUPABASE_SECRET_KEY` 留空。此 SD
 
 ## 记忆检索
 
-自动总结会先把手机客户端消息内的显示时间戳解析并统一为 Asia/Shanghai 时间，再从正文移除重复时间行。模型只输出最多 12 条结构化候选，并必须引用本批真实消息 ID；无有效证据的候选会被丢弃。总结预览区分证据时间、记忆实际发生时间及时间精度。应用 `20260804020000_auto_digest_memory_requests.sql` 后，执行总结会把候选原子写入记忆申请队列，只有审核通过后才成为可召回的正式记忆；分类、证据、时间、向量和总结批次来源会随审核结果保留。`inserted_count` 是本批写入的申请总数（含提交事务内自动转正的部分）；每条申请的真实状态可在 admin 运行详情中查看。
+当前总结使用连续感与反刍两条管线，各自维护提示词、游标与运行状态；聊天记录始终作为只读证据。候选按现行分类、证据和审核规则处理，每条申请的真实状态可在 admin 运行详情中查看。旧版 `run_memory_digest` 执行器与 `/admin/api/memory-digest/*` 四个接口已移除，`MEMORY_DIGEST_MAX_MESSAGES`、`MEMORY_DIGEST_MAX_CHARS` 不再使用。新增迁移 `20261106010000_retire_legacy_memory_digest.sql` 仅移除旧提交 RPC，保留共享锁、心跳、现行提交 RPC、既有记忆与历史记录。
 
 连续感总结成功提交后只设置 1 小时的自动冷却（`auto_cooldown_until`）；旧版"手动触发成功后再冷却 10 秒"的机制已在 `20260917010000_memory_continuity_stale_batch_guard.sql` 重建提交 RPC 时移除。
 
-该 migration 还会在原子提交时检查已有记忆工具申请、正式记忆和开放待办。同一来源、同一稳定主题键且处于同一时间窗口，或内容已完全存在时直接跳过；已创建的待办不会被再写成目标记忆。仅靠相似度无法确定时不会自动覆盖，而是保留 `pending` 并在审核页标注“疑似重复”。同一主题的更晚状态更新仍会进入替代审核，不会被相似度误删。
+记忆申请与审核继续沿用现有去重、版本替代和审核机制；本次退役不修改这些规则，也不重建历史向量。
 
 召回使用关键词与向量双通道融合排序，相关性优先于热度和新鲜度；两条通道同时命中会获得一致性加权。向量服务未配置或暂时不可用时自动退化为关键词检索。只有 `is_active=true` 且 `verified='verified'` 的记忆会进入候选并在实际注入后升温。
 
@@ -262,6 +267,13 @@ JWT，填入 `SUPABASE_SERVICE_ROLE_KEY`，`SUPABASE_SECRET_KEY` 留空。此 SD
 整轮完成自动计数与持久化手动修正。关联前已完成及解绑期间完成的轮次不补计；
 中空轮须两个阶段完整完成；解绑、换绑、删除待办保留已有贡献，合法历史状态更正
 仍调整原贡献。达标后继续累计，文字百分比可超过 100%。
+
+长期目标优化增加目标详情、每次完成量与计划次数联动，以及独立的每日完成备注。
+卡片可展开按日期查看待办状态和目标备注。待办自己的备注保持独立，关闭实例时留存目标详情快照。
+发布优化时在完整迁移链后按顺序执行
+`supabase/migrations/20261112010000_planning_goal_details_and_daily_notes.sql`、
+`supabase/migrations/20261112020000_planning_goal_snapshot_order.sql`、
+`supabase/migrations/20261112030000_planning_goal_daily_history.sql`，再更新网关和管理台。
 
 部署前，在现有完整迁移链之后执行
 `supabase/migrations/20261016010000_planning_goals.sql`，再更新网关和前端。

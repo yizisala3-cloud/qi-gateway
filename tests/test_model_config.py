@@ -60,7 +60,7 @@ def test_shared_library_independent_routes_and_restart():
     vector = state["vector"]
     state = registry.mutate(state["revision"], "chat", binding(item))
     state = registry.mutate(state["revision"], "qq", binding(item, 1, "model-b"))
-    state = registry.mutate(state["revision"], "analysis", binding(item))
+    state = registry.mutate(state["revision"], "rumination", binding(item))
     assert registry.resolve("chat").api_key == "private-provider-key-a"
     assert registry.resolve("qq").api_key == "private-provider-key-b"
     assert registry.resolve("sky").model == "upstream"
@@ -118,7 +118,7 @@ def test_invalid_provider_never_changes_active_config(change):
     with pytest.raises(registry.ConfigError):
         registry.mutate(0, "provider", provider() | change)
     assert registry.load()["revision"] == 0
-    assert registry.resolve("analysis").model == "analysis"
+    assert registry.resolve("continuity").model == "continuity"
 
 
 def test_readonly_vector_and_corrupt_storage_fail_closed():
@@ -139,17 +139,17 @@ def test_wrong_schema_never_silently_reverts_to_environment():
     assert raised.value.status == 503
 
 
-def test_model_storage_failure_does_not_break_plugin_credentials(monkeypatch):
+def test_model_storage_failure_does_not_break_mcp_credentials(monkeypatch):
     from gateway.credential_api import credential_api_routes
-    monkeypatch.setattr(registry.cfg, "MEMORY_PLUGIN_TOKEN", "isolated-plugin-token")
+    monkeypatch.setattr(registry.cfg, "MCP_MEMORY_TOKEN", "isolated-mcp-token")
     registry._path().write_bytes(b"corrupt model configuration")
     headers = {"Authorization": "Bearer isolated-model-test"}
     with TestClient(Starlette(routes=credential_api_routes)) as client:
         metadata = client.get("/admin/api/config/credentials", headers=headers)
         assert metadata.status_code == 200
         assert metadata.json()["model_config_error"]
-        response = client.post("/admin/api/config/credentials/memory_plugin/reveal", headers=headers)
-        assert response.json()["value"] == "isolated-plugin-token"
+        response = client.post("/admin/api/config/credentials/mcp_memory/reveal", headers=headers)
+        assert response.json()["value"] == "isolated-mcp-token"
 
 
 def test_all_purposes_can_choose_a_shared_provider():
@@ -243,7 +243,7 @@ def test_qq_request_uses_its_route_and_never_retries():
 def test_summary_callers_switch_text_models_but_embedding_keeps_environment(monkeypatch):
     from gateway import memory_extract, memory_continuity_shadow, memory_rumination
     state, item = add()
-    for purpose in ("analysis", "continuity", "rumination"):
+    for purpose in ("continuity", "rumination"):
         state = registry.mutate(state["revision"], purpose, binding(item, 1, "model-b"))
     calls = []
 
@@ -251,20 +251,19 @@ def test_summary_callers_switch_text_models_but_embedding_keeps_environment(monk
         calls.append((url, kwargs))
         if url.endswith("/embeddings"):
             return httpx.Response(200, json={"data": [{"embedding": [0.5] * 1024}]})
-        content = '{"candidates":[]}' if len(calls) == 2 else '{"memories":[]}'
+        content = '{"candidates":[]}' if len(calls) == 1 else '{"memories":[]}'
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     with mock.patch.object(httpx, "Client") as client:
         client.return_value.__enter__.return_value.post.side_effect = post
-        assert memory_extract._extract_memories("synthetic conversation")[0] == []
         assert memory_continuity_shadow.extract_continuity_candidates("synthetic conversation", {}) == []
         assert memory_rumination._call_rumination_model("synthetic conversation")
         assert len(memory_extract._get_embedding_sync("synthetic memory")) == 1024
-    for url, kwargs in calls[:3]:
+    for url, kwargs in calls[:2]:
         assert url == "https://provider.invalid/v1/chat/completions"
         assert kwargs["json"]["model"] == "model-b"
         assert kwargs["headers"]["Authorization"] == "Bearer private-provider-key-b"
-    url, kwargs = calls[3]
+    url, kwargs = calls[2]
     assert url == "https://environment.invalid/v1/embeddings"
     assert kwargs["json"]["model"] == "Qwen/Qwen3-Embedding-0.6B"
     assert kwargs["headers"]["Authorization"] == "Bearer private-environment-key"

@@ -91,7 +91,8 @@ const server = http.createServer(async (req, res) => {
           for (const [index, field] of fields.entries()) assert.equal(await page.locator(`#${field}`).inputValue(), values[index]);
           await page.locator('.modal [data-ok]').click();
           await page.locator('.modal-mask').waitFor({ state: 'detached' });
-          assert.deepEqual(writes.at(-1).body, expected);
+          assert.deepEqual(writes.at(-1).body, method === 'askEstimateTime'
+            ? { ...expected, explicit_est_start: false, explicit_est_end: false } : expected);
           results.push({ timezoneId, check: `${method}: Shanghai echo and unchanged instant` });
         }
         for (const [method, keys, ids] of [
@@ -122,6 +123,10 @@ const server = http.createServer(async (req, res) => {
             await page.locator(`#${ids[index]}`).evaluate(input => input._applyRetroValue('', true));
             if (method === 'askEstimateTime' && index === 1) delete expected[keys[index]];
             else expected[keys[index]] = null;
+          }
+          if (method === 'askEstimateTime') {
+            expected.explicit_est_start = action === 'start' || action === 'clear-start';
+            if (Object.hasOwn(expected, keys[1])) expected.explicit_est_end = action === 'end';
           }
           const before = writes.length;
           await page.locator('.modal [data-ok]').click();

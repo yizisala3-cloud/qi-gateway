@@ -94,6 +94,7 @@ class DetailEdit:
     def __init__(self, client, task, rows, occurrence_id, request_key, intent):
         self.client, self.task, self.rows = client, task, rows
         self.occurrence_id, self.request_key, self.intent = occurrence_id, request_key, intent
+        self.duration_scope = intent.get('duration_scope')
 
     def _write(self, task_patch, patches, now):
         try:
@@ -177,13 +178,16 @@ class DetailEdit:
         # Historical rows receive no patch, including updated_at. Notes retain
         # the established database trigger that synchronizes all open rounds.
         patches = [p for p in by_id.values() if len(p) > 2]
-        result = self._write({k: v for k, v in patch.items() if k in EDIT_FIELDS or k == "updated_at"}, patches, now)
+        task_patch = {k: v for k, v in patch.items() if k in EDIT_FIELDS or k == 'updated_at'}
+        if self.duration_scope == 'current':
+            task_patch = {k: v for k,v in task_patch.items() if k not in DURATION_FIELDS}
+        result = self._write(task_patch, patches, now)
         return result
 
 
 def command(task_id: int, payload, *, idempotency_key: str | None, now=None):
     now = now or runtime._now()
-    if not isinstance(payload, dict) or set(payload) - {"occurrence_id", "token", "changes", "parked"}:
+    if not isinstance(payload, dict) or set(payload) - {"occurrence_id", "token", "changes", "parked", "duration_scope"}:
         raise common.PlanningError("invalid_payload", "编辑请求格式无效")
     try:
         key = str(UUID(idempotency_key))
@@ -222,6 +226,9 @@ def command(task_id: int, payload, *, idempotency_key: str | None, now=None):
         changes = payload.get("changes")
         if not isinstance(changes, dict) or not changes or set(changes) - EDIT_FIELDS:
             raise common.PlanningError("invalid_payload", "详情编辑字段无效")
+        if 'duration_scope' in payload and (payload['duration_scope'] != 'current' or not rows
+                or set(changes) - DURATION_FIELDS or _scope(rows)['time'] != 'current_and_future'):
+            raise common.PlanningError('invalid_payload','仅当前轮耗时修改需要未开始的有效轮次及纯耗时字段')
         if task["task_type"] == "once" and rows and _scope(rows)["time"] == "future" and set(changes) & (DURATION_FIELDS | WINDOW_FIELDS):
             raise common.PlanningError("invalid_transition", "该单次待办已经开始或结束，没有可修改的未来轮次；当前时间保持原值", 422)
         if task["task_type"] == "once" and rows and _scope(rows)["text"] == "future" and set(changes) - REMINDER_FIELDS:

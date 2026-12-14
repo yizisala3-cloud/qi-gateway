@@ -15,13 +15,14 @@
 // 一期不实现清单勾选、待办互通与 AI 读写（F01–F03 仅预留稳定身份与
 // 可复用基础接口）。
 
-import { gw } from '../api.js?v=20261027-note-latency-r3';
+import { gw } from '../api.js?v=20261029-qq-planning-r2';
+import { bindCharacterCount, setInlineStat } from './inline_stats.js?v=20261029-qq-planning-r2';
 import {
   loading, empty, errorBlock, tag, toast, modal, confirm, icon, esc,
-} from '../ui.js?v=20261027-note-latency-r3';
-import { createRetroSelectField } from './retro_select.js?v=20261027-note-latency-r3';
-import { renderMarkdown } from './memo_markdown.js?v=20261027-note-latency-r3';
-import { createPlanningActions } from './planning_actions.js?v=20261027-note-latency-r3';
+} from '../ui.js?v=20261029-qq-planning-r2';
+import { createRetroSelectField } from './retro_select.js?v=20261029-qq-planning-r2';
+import { renderMarkdown } from './memo_markdown.js?v=20261029-qq-planning-r2';
+import { createPlanningActions } from './planning_actions.js?v=20261029-qq-planning-r2';
 
 const KIND_LABELS = { pinned: '常驻备忘', note: '随笔' };
 const AUTOSAVE_DELAY_MS = 800;
@@ -475,11 +476,13 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
           </div>
           <button class="btn btn-quiet btn-sm" data-act="memo-archived">${icon('archive')}归档</button>
           <button class="btn btn-quiet btn-sm" data-act="memo-trash">${icon('x')}回收站</button>
+          <span class="inline-stat memo-board-count" data-memo-board-count role="status" hidden></span>
         </div>
         <div data-memo-status></div>
         <div class="memo-body" data-memo-body>${loading()}</div>`;
 
       this.body = root.querySelector('[data-memo-body]');
+      this.boardCount = root.querySelector('[data-memo-board-count]');
       this.statusHost = root.querySelector('[data-memo-status]');
 
       root.addEventListener('click', (e) => this.handleClick(e));
@@ -636,6 +639,7 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
         if (this.statusHost) this.statusHost.innerHTML = '';
       }
       this.view = view;
+      if (view !== 'board') setInlineStat(this.boardCount, '');
       this.seq += 1;
       // 输入去抖的旧 timer 持有关键词，不清掉会在到期时把视图拖回 search
       // （BUG-07：300ms 内清除搜索或切走后，搜索结果又自动跳回来）
@@ -758,6 +762,7 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
     render() {
       if (!this.root || !this.body) return;
       if (this.boardDirty && (this.view === 'board' || this.view === 'tag')) {
+        setInlineStat(this.boardCount, '');
         this.body.innerHTML = loading('正在更新备忘录…');
         void this.reload({ refreshTags: false });
         return;
@@ -775,6 +780,8 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
 
     renderBoard() {
       const sections = this.currentSections();
+      const uniqueCount = new Set(sections.flatMap(section => section.items.map(item => item.id))).size;
+      setInlineStat(this.boardCount, `共 ${uniqueCount} 篇`);
       if (!sections.length) {
         this.body.innerHTML = empty(
           '还没有备忘录内容',
@@ -791,7 +798,8 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
             ${tagDragEnabled && section.tag ? `<button class="icon-btn memo-handle" data-drag="tag" aria-label="拖动调整板块顺序">${icon('grip')}</button>` : '<span class="memo-handle-spacer"></span>'}
             <button class="memo-section-title" data-act="memo-view-tag"
                     data-tag-id="${section.tag ? section.tag.id : 'untagged'}">
-              ${esc(this.sectionLabel(section))}
+              <span>${esc(this.sectionLabel(section))}</span>
+              <span class="inline-stat inline-stat-small">${section.items.length} 篇</span>
             </button>
             <span class="grow"></span>
             <button class="btn btn-quiet btn-sm" data-act="memo-view-tag"
@@ -833,6 +841,7 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
         <div class="memo-detail-head">
           <button class="btn btn-quiet btn-sm" data-act="memo-back">${icon('chevron-left')}返回</button>
           <h3 class="memo-detail-title">${esc(tagName)}</h3>
+          <span class="inline-stat inline-stat-small">${section?.items.length ?? 0} 篇</span>
           <span class="grow"></span>
         </div>`;
       if (!section) {
@@ -1643,10 +1652,13 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
             <label for="memo-editor-content">正文（Markdown，必填）</label>
             <textarea id="memo-editor-content" data-editor-content rows="12" maxlength="50000"
               placeholder="支持普通 Markdown：标题、列表、引用、代码等">${esc(seed.content || '')}</textarea>
+            <div class="memo-content-footnote">
+              <span data-content-count></span>
+              <span class="editor-limit" data-content-limit hidden></span>
+            </div>
           </div>`,
         footer: `
           <span class="memo-save-status" data-save-status></span>
-          <span class="grow"></span>
           <button class="btn btn-primary" data-editor-close>${icon('check')}完成</button>`,
       });
       editor.modal = { root, close };
@@ -1710,7 +1722,9 @@ export function createPlanningMemo({ beginReader, isReaderCurrent, showReader } 
       this.renderEditorTags();
 
       root.querySelector('[data-editor-title]').addEventListener('input', () => this.markEditorDirty());
-      root.querySelector('[data-editor-content]').addEventListener('input', () => this.markEditorDirty());
+      const content = root.querySelector('[data-editor-content]');
+      bindCharacterCount(content, root.querySelector('[data-content-count]'), root.querySelector('[data-content-limit]'));
+      content.addEventListener('input', () => this.markEditorDirty());
 
       root.querySelector('[data-editor-add-tag]').addEventListener('click', () => this.addEditorTag());
       root.querySelector('[data-new-tag-name]').addEventListener('keydown', (ev) => {

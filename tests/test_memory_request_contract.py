@@ -19,7 +19,6 @@ ROUTES_JS = ROOT / "admin" / "js" / "routes.js"
 INDEX_HTML = ROOT / "admin" / "index.html"
 APP_JS = ROOT / "admin" / "js" / "app.js"
 ADMIN_API = ROOT / "gateway" / "admin_api.py"
-MEMORY_EXTRACT = ROOT / "gateway" / "memory_extract.py"
 
 
 class MemoryRequestMigrationContractTests(unittest.TestCase):
@@ -249,10 +248,6 @@ class AutomaticDigestMemoryRequestMigrationContractTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, self.sql)
 
-    def test_extractor_prompt_avoids_items_already_written_by_tools(self):
-        source = MEMORY_EXTRACT.read_text(encoding="utf-8")
-        self.assertIn("已通过记忆工具提交", source)
-        self.assertIn("已通过待办工具创建", source)
 
     def test_rpc_and_new_metadata_remain_server_only(self):
         self.assertIn("revoke all on function public.commit_memory_digest_run", self.sql)
@@ -305,7 +300,7 @@ class MemoryReviewDashboardContractTests(unittest.TestCase):
         self.assertNotIn("insert('memory_requests'", self.page)
 
     def test_evidence_time_precision_is_readable_with_hour_label(self):
-        self.assertIn("hour: '精确到小时'", self.page)
+        self.assertIn('<option value="hour">精确到小时</option>', self.page)
         self.assertIn("evidence_time_precision", self.page)
         for table in ("memories", "memory_requests"):
             with self.subTest(table=table):

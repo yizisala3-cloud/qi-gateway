@@ -38,12 +38,11 @@ def _try_import_quickjs():
 
 
 def _module_source():
-    src = MEMO_MODULE.read_text(encoding="utf-8")
+    dependencies = ("planning_actions.js", "inline_stats.js")
+    src = "\n".join((MEMO_MODULE.parent / name).read_text(encoding="utf-8") for name in dependencies)
+    src += "\n" + MEMO_MODULE.read_text(encoding="utf-8")
     src = re.sub(r"import\s[^;]*?;", "", src, flags=re.S)
-    src = re.sub(r"\bexport\s+(?=(async\s+)?(function|const|let|class|var)\b)", "", src)
-    actions = (ROOT / "admin" / "js" / "lib" / "planning_actions.js").read_text(encoding="utf-8")
-    actions = re.sub(r"\bexport\s+(?=(async\s+)?(function|const|let|class|var)\b)", "", actions)
-    return actions + "\n" + src
+    return re.sub(r"\bexport\s+(?=(async\s+)?(function|const|let|class|var)\b)", "", src)
 
 
 HARNESS_PRELUDE = r"""
@@ -103,8 +102,9 @@ var __result = null, __error = null;
 
   // 共享 modal 假件：从 body 模板解析标题/正文预填值（与浏览器渲染一致）
   const modals = [];
-  const makeField = (value) => ({
+  const makeField = (value, maxLength = -1) => ({
     value: value || '',
+    maxLength,
     handlers: {},
     addEventListener(ev, fn) { this.handlers[ev] = fn; },
     set onclick(fn) { this.handlers.click = fn; },
@@ -122,7 +122,7 @@ var __result = null, __error = null;
   });
   const modal = (opts) => {
     const titleMatch = /data-editor-title maxlength="200" value="([^"]*)"/.exec(opts.body || '');
-    const contentMatch = /<textarea id="memo-editor-content"[^>]*>([\s\S]*?)<\/textarea>/
+    const contentMatch = /<textarea id="memo-editor-content"[^>]*maxlength="(\d+)"[^>]*>([\s\S]*?)<\/textarea>/
       .exec(opts.body || '');
     const decode = (s) => String(s || '')
       .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
@@ -132,7 +132,7 @@ var __result = null, __error = null;
       '[data-editor-tags]': { innerHTML: '', querySelectorAll: () => [],
         insertAdjacentHTML(position, html) { this.innerHTML += html; }, querySelector: () => makePlainEl() },
       '[data-editor-title]': makeField(decode(titleMatch ? titleMatch[1] : '')),
-      '[data-editor-content]': makeField(decode(contentMatch ? contentMatch[1] : '')),
+      '[data-editor-content]': makeField(decode(contentMatch?.[2]), Number(contentMatch?.[1] ?? -1)),
       '[data-save-status]': { innerHTML: '', querySelector: () => null },
       '[data-new-tag-name]': makeField(''),
       '[data-editor-add-tag]': makeField(),

@@ -21,15 +21,16 @@ const headers = { Authorization: 'Bearer local-model-preview' };
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(base + '/admin/index.html#/config');
     await page.getByRole('tab', { name: '常规配置' }).waitFor();
-    await page.locator('[data-act="cred-reveal"][data-cred="memory_plugin"]').click();
-    await page.locator('[data-cred-value="memory_plugin"]').filter({ hasText: 'preview-synthetic-plugin-token' }).waitFor();
+    await page.locator('[data-act="cred-reveal"][data-cred="mcp_memory"]').click();
+    await page.locator('[data-cred-value="mcp_memory"]').filter({ hasText: 'preview-synthetic-mcp-token' }).waitFor();
     await page.getByRole('tab', { name: 'API配置' }).click();
     await page.locator('[data-model-purpose="chat"]').waitFor();
-    assert.equal((await page.content()).includes('preview-synthetic-plugin-token'), false);
-    assert.equal(await page.locator('[data-model-purpose]').count(), 6);
+    assert.equal((await page.content()).includes('preview-synthetic-mcp-token'), false);
+    assert.equal(await page.locator('[data-model-purpose]').count(), 5);
+    assert.equal(await page.locator('[data-model-purpose="analysis"]').count(), 0);
     assert.equal(await page.locator('[data-model-purpose="vector"]').count(), 0);
-    checks.push('two tabs; six independent text purposes; embedding has no switch');
-    checks.push('tab switching clears revealed plugin values from the DOM');
+    checks.push('two tabs; five independent text purposes; retired analysis absent; embedding has no switch');
+    checks.push('tab switching clears the revealed MCP token from the DOM');
 
     await page.locator('[data-model-new]').click();
     let dialog = page.getByRole('dialog');
@@ -56,7 +57,7 @@ const headers = { Authorization: 'Bearer local-model-preview' };
       await page.getByRole('option', { name: label, exact: false }).click();
     };
     const selected = {};
-    for (const [index, purpose] of ['chat', 'qq', 'sky', 'analysis', 'continuity', 'rumination'].entries()) {
+    for (const [index, purpose] of ['chat', 'qq', 'sky', 'continuity', 'rumination'].entries()) {
       await page.locator(`[data-model-purpose="${purpose}"]`).click();
       dialog = page.getByRole('dialog');
       await choose(dialog, 0, '共享测试供应商');
@@ -168,10 +169,12 @@ const headers = { Authorization: 'Bearer local-model-preview' };
     await page.locator('[data-config-panel="general"]').waitFor();
     await page.screenshot({ path: path.join(output, 'general-desktop.png'), fullPage: true });
     await page.goto(base + '/admin/index.html#/digest');
-    await page.locator('a[href="#/config?tab=api&purpose=continuity"]').click();
+    await page.locator('#view-continuity').waitFor();
+    assert.equal(await page.locator('#view-continuity .model-config-entry').count(), 0);
+    await page.goto(base + '/admin/index.html#/config?tab=api&purpose=continuity');
     await page.getByRole('dialog').filter({ hasText: '连续感总结' }).waitFor();
     await page.getByRole('dialog').locator('[data-model-cancel]').click();
-    checks.push('summary shortcut opens its matching shared configuration dialog');
+    checks.push('summary shortcut removed; matching purpose remains available through API configuration');
 
     let releaseRead, readStarted;
     const heldRead = new Promise(resolve => { releaseRead = resolve; });
@@ -207,6 +210,13 @@ const headers = { Authorization: 'Bearer local-model-preview' };
     await page.evaluate(() => document.documentElement.dataset.theme = 'night');
     await page.screenshot({ path: path.join(output, 'api-night-mobile.png'), fullPage: true });
     checks.push('390px layout, custom dropdown open states, day/night themes');
+    for (const width of [320, 768, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert.equal(await page.locator('[data-model-purpose]').count(), 5);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: path.join(output, `api-${width}.png`), fullPage: true });
+    }
+    checks.push('320px phone, 768px tablet and 1440px desktop retain five purposes without horizontal overflow');
     const storage = await page.evaluate(() => JSON.stringify({ local: localStorage, session: sessionStorage }));
     assert.equal(storage.includes('synthetic-browser-key'), false);
     assert.deepEqual(errors, []);

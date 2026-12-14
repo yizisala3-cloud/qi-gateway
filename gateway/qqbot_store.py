@@ -15,8 +15,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from .qqbot_proactive import initial_state, validate_state, complete
+from .qqbot_media import fallback_descriptions, history_text
+from .qqbot_outbox import RETRY_DELAYS
+from .qqbot_submission import database_identity, SubmissionChanges
 
 log = logging.getLogger('gateway.qqbot.store')
+_CURRENT_ATTEMPT = object()
 
 
 class EvaluationLeaseLost(RuntimeError):
@@ -27,6 +31,10 @@ class QQStore:
     def __init__(self, path, scope):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.eligibility_version = 0
+        self.authority_version = 0
+        self.submission_identity = database_identity(path)
+        self.submission_changes = None
         self._pending_receipts = {}
         self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=5)
         self.conn.row_factory = sqlite3.Row
@@ -54,8 +62,14 @@ class QQStore:
                 task_key TEXT NOT NULL,history_id INTEGER NOT NULL,
                 PRIMARY KEY(task_key,history_id));
             CREATE INDEX IF NOT EXISTS reply_input_history ON reply_inputs(history_id);
+            CREATE TABLE IF NOT EXISTS incoming_media(
+                history_id INTEGER PRIMARY KEY,parts TEXT NOT NULL,descriptions TEXT);
             CREATE TABLE IF NOT EXISTS send_receipts(
                 task_id INTEGER PRIMARY KEY,receipt TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS reminder_generation(
+                task_key TEXT PRIMARY KEY,expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS reminder_enqueue_attempts(
+                task_key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,retry_at REAL NOT NULL,expires REAL NOT NULL);
         """)
         with self.transaction():
             old = self.conn.execute("SELECT value FROM meta WHERE key='scope'").fetchone()
@@ -74,9 +88,15 @@ class QQStore:
                 columns = {r['name'] for r in self.conn.execute('PRAGMA table_info(inbox)')}
                 if 'claim_owner' not in columns:
                     self.conn.execute('ALTER TABLE inbox ADD COLUMN claim_owner TEXT')
+                if 'generation_key' not in columns:
+                    self.conn.execute('ALTER TABLE inbox ADD COLUMN generation_key TEXT')
                 outbox_columns = {r['name'] for r in self.conn.execute('PRAGMA table_info(outbox)')}
                 if 'eligibility_revision' not in outbox_columns:
                     self.conn.execute('ALTER TABLE outbox ADD COLUMN eligibility_revision INTEGER')
+                if 'planning_context' not in outbox_columns:
+                    self.conn.execute('ALTER TABLE outbox ADD COLUMN planning_context TEXT')
+                if 'send_attempt' not in outbox_columns:
+                    self.conn.execute('ALTER TABLE outbox ADD COLUMN send_attempt TEXT')
                 if not self.conn.execute("SELECT 1 FROM meta WHERE key='reply_links_v1'").fetchone():
                     # Existing local ledgers encode their input range in the durable task key.
                     for row in self.conn.execute("SELECT task_key FROM outbox WHERE kind='reply'").fetchall():
@@ -98,8 +118,9 @@ class QQStore:
 
     @contextmanager
     def transaction(self):
-        with self.lock:
+        with self.lock, SubmissionChanges(self.submission_identity) as changes:
             self.conn.execute("BEGIN IMMEDIATE")
+            self.submission_changes = changes
             try:
                 yield
                 self.conn.execute("COMMIT")
@@ -107,23 +128,38 @@ class QQStore:
                 if self.conn.in_transaction:
                     self.conn.execute("ROLLBACK")
                 raise
+            finally:
+                self.submission_changes = None
 
     def close(self):
         with self.lock:
             self._journal_receipts()
             self.conn.close()
+            callback = getattr(self, 'planning_close', None)
+            if callback is not None:
+                self.planning_close = None
+                callback()
+            callback = getattr(self, 'reminder_close', None)
+            if callback is not None:
+                self.reminder_close = None
+                callback()
 
     def acquire(self, owner, now):
         with self.transaction():
             row = self.conn.execute("SELECT * FROM lease WHERE id=1").fetchone()
             if row and row["owner"] != owner and row["expires"] > now:
                 return False
+            if not row or row['owner'] != owner or row['expires'] <= now:
+                self.submission_changes.touch('lease')
+                self.authority_version += 1
             self.conn.execute("INSERT OR REPLACE INTO lease VALUES(1,?,?)", (owner, now+30))
             return True
 
     def release(self, owner):
         with self.transaction():
-            self.conn.execute("DELETE FROM lease WHERE owner=?", (owner,))
+            if self.conn.execute("DELETE FROM lease WHERE owner=?", (owner,)).rowcount:
+                self.submission_changes.touch('lease')
+                self.authority_version += 1
 
     def owns(self, owner, now):
         with self.lock:
@@ -137,11 +173,21 @@ class QQStore:
             # while unrelated interrupted sends still recover as unknown.
             log.warning('QQ回执恢复等待数据库 pending=%s type=%s',len(self._pending_receipts),type(exc).__name__,exc_info=exc)
         with self.transaction():
-            protected = list(self._pending_receipts)
-            condition = "status='in_flight' AND NOT EXISTS(SELECT 1 FROM send_receipts r WHERE r.task_id=outbox.id)"
+            # A cached outcome or durable journal protects only the attempt it
+            # observed. Another owner may have consumed it and reclaimed the
+            # task while this instance was unable to retry its local receipts.
+            protected = [row['id'] for row in self.conn.execute(
+                "SELECT id,send_attempt FROM outbox WHERE status='in_flight'")
+                if (row['id'],row['send_attempt']) in self._pending_receipts]
+            # IS deliberately matches a legacy receipt's missing/NULL attempt
+            # only to a pre-upgrade NULL row, never a newly claimed attempt.
+            condition = ("status='in_flight' AND NOT EXISTS(SELECT 1 FROM send_receipts r "
+                "WHERE r.task_id=outbox.id AND json_extract(r.receipt,'$.attempt_id') IS outbox.send_attempt)")
             if protected:
                 condition += ' AND id NOT IN ('+','.join('?' for _ in protected)+')'
             uncertain = self.conn.execute("SELECT 1 FROM outbox WHERE kind='proactive' AND "+condition+' LIMIT 1',protected).fetchone()
+            planning_uncertain = self.conn.execute("SELECT planning_context FROM outbox WHERE kind='planning' AND "+condition,protected).fetchall()
+            reminder_uncertain = self.conn.execute("SELECT planning_context FROM outbox WHERE kind='reminder' AND "+condition,protected).fetchall()
             self.conn.execute("UPDATE inbox SET status='pending',claim_owner=NULL WHERE status='working'")
             self.conn.execute("UPDATE outbox SET status='unknown',error='restart_in_flight',payload='[]' WHERE "+condition,protected)
             if uncertain:
@@ -149,6 +195,14 @@ class QQStore:
                 state.update(last_sent=now,unanswered=min(10,state["unanswered"]+1),
                              day=day,count=(state["count"] if state["day"]==day else 0)+1)
                 self._save_state(state)
+            if hasattr(self,'planning_receipt'):
+                for row in planning_uncertain:
+                    if row['planning_context']:
+                        self.planning_receipt(json.loads(row['planning_context']),'unknown',now)
+            if hasattr(self, 'reminder_receipt'):
+                for row in reminder_uncertain:
+                    if row['planning_context']:
+                        self.reminder_receipt(json.loads(row['planning_context']), 'unknown', now)
 
     def state(self):
         with self.lock:
@@ -157,6 +211,7 @@ class QQStore:
             "last_incoming":0,"next_check":0,"last_sent":0,"unanswered":0,"day":"","count":0}
 
     def _save_state(self, state):
+        self.eligibility_version += 1
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('schedule',?)", (json.dumps(state),))
 
     def evaluation_state(self):
@@ -165,7 +220,13 @@ class QQStore:
             return validate_state(json.loads(row[0])) if row else initial_state()
 
     def _save_evaluation(self, state):
+        self.eligibility_version += 1
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES('proactive_evaluation',?)",(json.dumps(state),))
+
+    def authority_deadline(self, owner):
+        with self.lock:
+            row = self.conn.execute('SELECT expires FROM lease WHERE owner=?',(owner,)).fetchone()
+            return row[0] if row else 0
 
     def begin_evaluation(self, now, delay, owner):
         with self.transaction():
@@ -229,7 +290,7 @@ class QQStore:
             self._save_evaluation(evaluation)
             return evaluation
 
-    def accept(self, message_id, text, now, *, action=None, silence_until=0, reply=None):
+    def accept(self, message_id, text, now, *, action=None, silence_until=0, reply=None, media_parts=None):
         if action is not None and (action not in {'pause','resume','today','status'} or not reply):
             raise ValueError('非法主人控制指令')
         key = "qq-in:" + str(message_id)
@@ -239,6 +300,9 @@ class QQStore:
             hid = self.conn.execute("INSERT INTO history(message_key,role,content,created) VALUES(?,'user',?,?)",
                                     (key,text,now)).lastrowid
             self.conn.execute("INSERT INTO inbox(message_key,history_id,created) VALUES(?,?,?)", (key,hid,now))
+            if media_parts:
+                self.conn.execute('INSERT INTO incoming_media(history_id,parts) VALUES(?,?)',
+                                  (hid,json.dumps(media_parts,ensure_ascii=False)))
             state = self.state()
             state.update(last_incoming=now,unanswered=0,revision=state["revision"]+1)
             self._save_state(state)
@@ -258,8 +322,19 @@ class QQStore:
                 self.conn.execute("INSERT INTO outbox(task_key,kind,payload,summary,created,expires) VALUES(?,'reply',?,?,?,?)",
                     ('control:'+str(message_id),json.dumps([{'type':'text','data':{'text':reply}}],ensure_ascii=False),reply,now,now+86400))
                 self.conn.execute('INSERT INTO reply_inputs VALUES(?,?)',('control:'+str(message_id),hid))
+                self._finalize_media(hid,skipped=True)
                 self.conn.execute("UPDATE inbox SET status='done' WHERE message_key=?",(key,))
             return True
+
+    def _finalize_media(self, history_id, notes=None, *, skipped=False):
+        """Caller holds the same transaction as the reply and inbox update."""
+        media = self.conn.execute('SELECT parts FROM incoming_media WHERE history_id=? AND descriptions IS NULL',
+                                  (history_id,)).fetchone()
+        if media is not None:
+            if notes is None:
+                notes = fallback_descriptions(history_id,json.loads(media['parts']),skipped=skipped)
+            self.conn.execute("UPDATE incoming_media SET parts='[]',descriptions=? WHERE history_id=? AND descriptions IS NULL",
+                              (json.dumps(notes,ensure_ascii=False),history_id))
 
     def pending(self):
         with self.lock:
@@ -289,23 +364,105 @@ class QQStore:
             # attempt even if the database was unavailable during its cleanup.
             self._release_working(owner)
             rows = self.conn.execute("SELECT * FROM inbox WHERE status='pending' ORDER BY id LIMIT 20").fetchall()
+            if rows:
+                # A recovered model attempt must never absorb newer inputs.
+                key = rows[0]['generation_key']
+                for index,row in enumerate(rows):
+                    if row['generation_key'] != key:
+                        rows = rows[:index]
+                        break
             if not rows or (now-rows[-1]["created"] < debounce and now-rows[0]["created"] < max_wait):
                 return []
             self.conn.executemany("UPDATE inbox SET status='working',claim_owner=? WHERE id=?", [(owner,r["id"]) for r in rows])
             return [dict(r) for r in rows]
 
+    def reserve_reply(self, key, batch, owner, now):
+        """Record that this batch may reach the model before making the call."""
+        with self.transaction():
+            if not self.owns(owner,now):
+                return False
+            for item in batch:
+                updated = self.conn.execute("UPDATE inbox SET generation_key=? WHERE id=? "
+                    "AND status='working' AND claim_owner=? AND generation_key IS NULL",
+                    (key,item['id'],owner))
+                if updated.rowcount != 1:
+                    raise RuntimeError('qq_reply_reservation_changed')
+            return True
+
+    def reserve_reminder_generation(self, key, expires, owner, now):
+        """Reserve one model generation per reminder occurrence across restarts."""
+        with self.transaction():
+            if now >= expires or not self.owns(owner,now):
+                return False
+            self.conn.execute('DELETE FROM reminder_generation WHERE expires<=?',(now,))
+            inserted = self.conn.execute('INSERT OR IGNORE INTO reminder_generation VALUES(?,?)',(key,expires))
+            return inserted.rowcount == 1
+
+    def cancel_reply_reservation(self, key, owner, now, *, unsubmitted=False):
+        with self.transaction():
+            # Before dispatch we may undo our own claim even if it expired.
+            # A successor's recovery or claim changes the guarded inbox state.
+            if unsubmitted or self.owns(owner,now):
+                self.conn.execute("UPDATE inbox SET generation_key=NULL WHERE generation_key=? "
+                                  "AND status='working' AND claim_owner=?",(key,owner))
+
+    def cancel_reminder_reservation(self, key, owner, now):
+        with self.transaction():
+            if self.owns(owner,now):
+                self.conn.execute('DELETE FROM reminder_generation WHERE task_key=?',(key,))
+
+    def reminder_enqueue_attempts(self, key, now):
+        """Return used attempts if eligible, or None during backoff or at the cap."""
+        with self.lock:
+            row = self.conn.execute('SELECT attempts,retry_at FROM reminder_enqueue_attempts '
+                                    'WHERE task_key=? AND expires>?',(key,now)).fetchone()
+            if row is None:
+                return 0
+            if row['attempts'] >= len(RETRY_DELAYS) or row['retry_at'] > now:
+                return None
+            return row['attempts']
+
+    def begin_reminder_enqueue(self, key, owner, now, expires):
+        # Commit the admission separately so a failed outbox transaction cannot
+        # roll back the attempt count. A crash may use up an uncertain attempt.
+        with self.transaction():
+            if now >= expires or not self.owns(owner,now):
+                return None
+            used = self.reminder_enqueue_attempts(key,now)
+            if used is None:
+                return None
+            attempt = used+1
+            self.conn.execute('DELETE FROM reminder_enqueue_attempts WHERE expires<=?',(now,))
+            self.conn.execute('INSERT OR REPLACE INTO reminder_enqueue_attempts VALUES(?,?,?,?)',
+                              (key,attempt,now+RETRY_DELAYS[used],expires))
+            return attempt
+
     def history(self, limit=30, before_id=None):
         with self.lock:
             rows = self.conn.execute("SELECT * FROM history WHERE (? IS NULL OR id<=?) ORDER BY id DESC LIMIT ?",
                                      (before_id,before_id,limit)).fetchall()
-            return [dict(r) for r in reversed(rows)]
+            return self._media_rows(reversed(rows))
+
+    def _media_rows(self, rows, *, pending=False):
+        result = []
+        for original in rows:
+            row = dict(original)
+            media = self.conn.execute('SELECT parts,descriptions FROM incoming_media WHERE history_id=?',
+                                      (row['id'],)).fetchone()
+            if media is not None:
+                if media['descriptions'] is not None:
+                    row['media_descriptions'] = json.loads(media['descriptions'])
+                elif pending:
+                    row['media_parts'] = json.loads(media['parts'])
+            result.append(row)
+        return result
 
     def batch_history(self, batch, limit):
         with self.lock:
             rows = self._conversation_rows(limit,batch[0]['history_id'])
             current = self.conn.execute("SELECT * FROM history WHERE id IN ("+",".join("?" for _ in batch)+")",
                                         [r["history_id"] for r in batch]).fetchall()
-            return [*rows,*(dict(r) for r in sorted(current,key=lambda r:r['id']))]
+            return [*rows,*self._media_rows(sorted(current,key=lambda r:r['id']),pending=True)]
 
     def _conversation_rows(self, limit, before=None):
         rows = self.conn.execute("""WITH turns AS (
@@ -314,22 +471,41 @@ class QQStore:
             SELECT * FROM turns WHERE (? IS NULL OR turn_id<?)
             ORDER BY turn_id DESC,CASE WHEN role='assistant' THEN 1 ELSE 0 END DESC,id DESC LIMIT ?""",
             (before,before,limit)).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        return self._media_rows(reversed(rows))
 
     def conversation_history(self, limit):
         with self.lock:
             return self._conversation_rows(limit)
 
-    def queue(self, key, kind, payload, summary, now, expires, batch=(), revision=None, owner=None):
+    def queue(self, key, kind, payload, summary, now, expires, batch=(), revision=None, owner=None, planning_context=None,
+              media_descriptions=None):
         with self.transaction():
             if owner is not None and not self.owns(owner,now):
                 return False
+            if batch and owner is not None:
+                ids = tuple(item['id'] for item in batch)
+                eligible = self.conn.execute("SELECT count(*) FROM inbox WHERE id IN (" +
+                    ','.join('?' for _ in ids) + ") AND generation_key=? AND "
+                    "(status='pending' OR (status='working' AND claim_owner=?))",
+                    (*ids,key,owner)).fetchone()[0]
+                if eligible != len(ids):
+                    # Already settled (including a commit whose acknowledgment
+                    # was lost), or replaced by a newer owner. Do not replay it.
+                    return True
             if kind == "proactive":
                 if self._send_error(dict(kind=kind,expires=expires,eligibility_revision=revision),now):
                     return False
             self.conn.execute("INSERT OR IGNORE INTO outbox(task_key,kind,payload,summary,created,expires,eligibility_revision) VALUES(?,?,?,?,?,?,?)",
                               (key,kind,json.dumps(payload,ensure_ascii=False),summary,now,expires,revision if kind=='proactive' else None))
+            if kind in {'planning', 'reminder'} and planning_context is not None:
+                self.conn.execute("UPDATE outbox SET status='queued',error=NULL,payload=?,summary=?,created=?,expires=?,planning_context=? WHERE task_key=? AND kind='planning' AND status='failed' AND error='planning_stale' AND provider_id IS NULL",
+                    (json.dumps(payload,ensure_ascii=False),summary,now,expires,json.dumps(planning_context,ensure_ascii=False),key))
+                self.conn.execute("UPDATE outbox SET planning_context=coalesce(planning_context,?) WHERE task_key=?",
+                    (json.dumps(planning_context,ensure_ascii=False),key))
+                self.conn.execute('DELETE FROM reminder_enqueue_attempts WHERE task_key=?',(key,))
             self.conn.executemany('INSERT OR IGNORE INTO reply_inputs VALUES(?,?)',[(key,r['history_id']) for r in batch])
+            for item in batch:
+                self._finalize_media(item['history_id'],(media_descriptions or {}).get(item['history_id']))
             self.conn.executemany("UPDATE inbox SET status='done',claim_owner=NULL WHERE id=?", [(r["id"],) for r in batch])
             return True
 
@@ -367,21 +543,29 @@ class QQStore:
         self._save_state(state)
         self.conn.execute("UPDATE outbox SET status='failed',error=?,payload='[]' WHERE kind='proactive' AND status='queued'",(reason,))
 
-    def claim_send(self, now, owner=None):
+    def claim_send(self, now, owner=None, *, exclude=(), skip_planning=False):
         with self.transaction():
             if owner is not None and not self.owns(owner,now):
                 return None
             self.conn.execute("UPDATE outbox SET status='failed',error='expired',payload='[]' WHERE status='queued' AND expires<=?", (now,))
             while True:
-                row = self.conn.execute("SELECT * FROM outbox WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+                conditions, params = ["status='queued'"], []
+                if exclude:
+                    conditions.append('id NOT IN ('+','.join('?' for _ in exclude)+')')
+                    params.extend(exclude)
+                if skip_planning:
+                    conditions.append("kind<>'planning'")
+                row = self.conn.execute('SELECT * FROM outbox WHERE '+' AND '.join(conditions)+
+                    " ORDER BY CASE WHEN kind='planning' AND json_extract(planning_context,'$.hard')=1 THEN 0 ELSE 1 END,id LIMIT 1",params).fetchone()
                 if not row:
                     return None
                 reason = self._send_error(row,now)
                 if reason:
                     self.conn.execute("UPDATE outbox SET status='failed',error=?,payload='[]' WHERE id=?",(reason,row['id']))
                     continue
-                self.conn.execute("UPDATE outbox SET status='in_flight' WHERE id=?", (row["id"],))
-                return dict(row)
+                attempt = uuid4().hex
+                self.conn.execute("UPDATE outbox SET status='in_flight',send_attempt=? WHERE id=?", (attempt,row["id"]))
+                return {**dict(row),'send_attempt':attempt}
 
     def _send_error(self, row, now):
         if row['expires']<=now:
@@ -416,39 +600,60 @@ class QQStore:
             row = self.conn.execute("SELECT * FROM outbox WHERE id=? AND status='in_flight'",(task_id,)).fetchone()
             return self._send_error(row,now) if row else 'task_not_in_flight'
 
-    def finish_send(self, task_id, status, now, provider_id=None, error=None, day="", cooldown=3600):
+    def finish_send(self, task_id, status, now, provider_id=None, error=None, day="", cooldown=3600,
+                    *, attempt_id=_CURRENT_ATTEMPT):
         if status not in {"confirmed","failed","unknown","queued"}:
             raise ValueError("非法发送状态")
         with self.lock:
+            if attempt_id is _CURRENT_ATTEMPT:
+                # Compatibility for synchronous store callers; network senders
+                # pass the attempt captured at claim time, before any I/O.
+                row = self.conn.execute('SELECT send_attempt FROM outbox WHERE id=?',(task_id,)).fetchone()
+                attempt_id = row['send_attempt'] if row else None
             # Keep the first observed outcome before any local I/O. A database
             # outage cannot turn this into another network send attempt.
-            self._pending_receipts.setdefault(task_id,dict(task_id=task_id,status=status,now=now,
-                provider_id=provider_id,error=error,day=day,cooldown=cooldown))
+            self._pending_receipts.setdefault((task_id,attempt_id),dict(task_id=task_id,status=status,now=now,
+                provider_id=provider_id,error=error,day=day,cooldown=cooldown,attempt_id=attempt_id))
             self.retry_receipts(now)
 
     def _journal_receipts(self):
-        for task_id,receipt in list(self._pending_receipts.items()):
+        for identity,receipt in list(self._pending_receipts.items()):
+            task_id = receipt['task_id']
             with self.transaction():
-                row = self.conn.execute("SELECT 1 FROM outbox WHERE id=? AND status='in_flight'",(task_id,)).fetchone()
-                if row:
+                row = self.conn.execute("SELECT send_attempt FROM outbox WHERE id=? AND status='in_flight'",(task_id,)).fetchone()
+                current = row is not None and row['send_attempt'] == receipt.get('attempt_id')
+                if current:
                     self.conn.execute('INSERT OR IGNORE INTO send_receipts VALUES(?,?)',
                                       (task_id,json.dumps(receipt,ensure_ascii=False)))
-            if not row:
-                self._pending_receipts.pop(task_id,None)
+            if not current:
+                self._pending_receipts.pop(identity,None)
 
-    def retry_receipts(self, current_time=None):
+    def retry_receipts(self, current_time=None, *, kinds=None):
         with self.lock:
             self._journal_receipts()
-            rows = self.conn.execute('SELECT receipt FROM send_receipts ORDER BY task_id').fetchall()
+            if kinds is None:
+                rows = self.conn.execute('SELECT receipt FROM send_receipts ORDER BY task_id').fetchall()
+            else:
+                kinds = tuple(kinds)
+                if not kinds:
+                    return
+                rows = self.conn.execute('SELECT r.receipt FROM send_receipts r JOIN outbox o ON o.id=r.task_id '
+                    'WHERE o.kind IN ('+','.join('?' for _ in kinds)+') ORDER BY r.task_id',kinds).fetchall()
             for row in rows:
                 receipt = json.loads(row['receipt'])
-                self._apply_receipt(**receipt,current_time=current_time)
-                self._pending_receipts.pop(receipt['task_id'],None)
+                self._apply_receipt(**receipt,current_time=current_time,receipt_snapshot=row['receipt'])
+                self._pending_receipts.pop((receipt['task_id'],receipt.get('attempt_id')),None)
 
-    def _apply_receipt(self, task_id, status, now, provider_id=None, error=None, day="", cooldown=3600,current_time=None):
+    def _apply_receipt(self, task_id, status, now, provider_id=None, error=None, day="", cooldown=3600,
+                       current_time=None, attempt_id=None, *, receipt_snapshot):
         with self.transaction():
+            journal = self.conn.execute('SELECT receipt FROM send_receipts WHERE task_id=?',(task_id,)).fetchone()
+            # Another connection may have consumed this snapshot, started a new
+            # send, or journaled a newer result. Check under the same write lock.
+            if journal is None or journal['receipt'] != receipt_snapshot:
+                return
             row = self.conn.execute("SELECT * FROM outbox WHERE id=? AND status='in_flight'", (task_id,)).fetchone()
-            if not row:
+            if not row or row['send_attempt'] != attempt_id:
                 self.conn.execute('DELETE FROM send_receipts WHERE task_id=?',(task_id,))
                 return
             if status=='queued':
@@ -467,6 +672,10 @@ class QQStore:
                 state["next_check"] = now+min(604800,cooldown*2**max(0,state["unanswered"]-1))
                 self._save_state(state)
             self.conn.execute('DELETE FROM send_receipts WHERE task_id=?',(task_id,))
+            if row['kind'] == 'planning' and row['planning_context'] and hasattr(self, 'planning_receipt'):
+                self.planning_receipt(json.loads(row['planning_context']), status, now)
+            if row['kind'] == 'reminder' and row['planning_context'] and hasattr(self, 'reminder_receipt'):
+                self.reminder_receipt(json.loads(row['planning_context']), status, now)
 
     def exports(self, now, limit=20):
         with self.lock:
@@ -475,7 +684,15 @@ class QQStore:
             for row in rows:
                 if row['export_after']>now:
                     break
-                ready.append(dict(row))
+                media = self.conn.execute('SELECT descriptions FROM incoming_media WHERE history_id=?', (row['id'],)).fetchone()
+                # First export waits for the immutable, final observation. Do not
+                # let later rows overtake it or amend an already published payload.
+                if media is not None and media['descriptions'] is None:
+                    break
+                exported = self._media_rows([row])[0]
+                exported['content'] = history_text(exported)
+                exported.pop('media_descriptions',None)
+                ready.append(exported)
             return ready
 
     def export_result(self, row_id, success, now):

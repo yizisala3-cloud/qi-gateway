@@ -9,6 +9,7 @@ from typing import Any
 from .config import cfg
 from .db import get_client
 from .memory_requests import (
+    MCP_REVIEWER,
     MemoryRequestError,
     _clean_memory_key,
     _clean_recall_scene,
@@ -566,7 +567,7 @@ def review_ai_memory_request(assistant_id: str, request_id: Any, payload: Any) -
         normalized_id,
         normalized,
         assistant_id=assistant_id,
-        reviewed_by="orangechat_ai",
+        reviewed_by=MCP_REVIEWER,
         allowed_types=AI_REVIEWABLE_TYPES,
     )
 

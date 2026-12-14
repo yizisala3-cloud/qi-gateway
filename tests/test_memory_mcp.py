@@ -125,7 +125,7 @@ class MCPToolContractTests(unittest.TestCase):
         self.assertIn("【recall_tags】", description)
         self.assertIn("不要编造", description)
 
-    def test_mcp_request_injects_server_assistant_and_source(self):
+    def test_mcp_request_injects_server_assistant(self):
         captured = {}
 
         def fake_create(payload, idempotency_key, **kwargs):
@@ -151,7 +151,6 @@ class MCPToolContractTests(unittest.TestCase):
             {"scene": "聊天", "event": "确认", "moment_state": "standalone"},
         )
         self.assertEqual(captured["assistant_id"], "server-assistant")
-        self.assertEqual(captured["source"], "mcp_memory")
 
     def test_optional_none_fields_are_dropped_from_continuity_data(self):
         captured = {}
@@ -304,7 +303,6 @@ class MCPToolContractTests(unittest.TestCase):
         self.assertEqual(captured["payload"]["continuity_type"], "interaction_rule")
         self.assertEqual(captured["payload"]["update_mode"], "replace")
         self.assertEqual(captured["payload"]["memory_key"], "rule.night-checkin")
-        self.assertEqual(captured["source"], "mcp_memory")
 
 
 class MCPBearerAuthTests(unittest.TestCase):

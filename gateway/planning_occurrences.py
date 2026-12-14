@@ -285,10 +285,12 @@ def _occurrence_window_edit(
             phase_patches = {
                 start_row["id"]: recompute._manual_estimate_patch(
                     start_row, task,
-                    {"est_start": common._iso(start), "est_end": common._iso(start + start_duration)}, now),
+                    {"est_start": common._iso(start), "est_end": common._iso(start + start_duration),
+                     'explicit_est_start':True,'explicit_est_end':False}, now),
                 end_row["id"]: recompute._manual_estimate_patch(
                     end_row, task,
-                    {"est_start": common._iso(end - end_duration), "est_end": common._iso(end)}, now),
+                    {"est_start": common._iso(end - end_duration), "est_end": common._iso(end),
+                     'explicit_est_start':False,'explicit_est_end':True}, now),
             }
             for phase_patch in phase_patches.values():
                 phase_patch["window_start_at"] = patch["window_start_at"]
@@ -684,7 +686,7 @@ def finish_occurrence(occurrence_id: int, payload: Any = None,
     return set_occurrence_status(occurrence_id, body, now)
 
 
-def patch_occurrence(occurrence_id: int, payload: Any, now: datetime | None = None) -> dict[str, Any]:
+def patch_occurrence(occurrence_id: int, payload: Any, now: datetime | None = None, *, expected_updated_at=None) -> dict[str, Any]:
     """手动编辑 / 兜底：手动改预估起止、调整当前实例窗口（§18.3）、补填或
     修改实际起止、部分完成说明。
 
@@ -698,12 +700,15 @@ def patch_occurrence(occurrence_id: int, payload: Any, now: datetime | None = No
     if not isinstance(payload, dict):
         raise common.PlanningError("invalid_payload", "请求内容必须是 JSON 对象")
     allowed = {"est_start", "est_end", "actual_start", "actual_end", "partial_note", "is_fixed",
-               "window_start_at", "window_end_at"}
+               "window_start_at", "window_end_at", "explicit_est_start", "explicit_est_end"}
     unknown = set(payload) - allowed
     if unknown:
         raise common.PlanningError("invalid_payload", f"unsupported fields: {', '.join(sorted(unknown))}")
     if not payload:
         raise common.PlanningError("invalid_payload", "no writable fields supplied")
+    for flag, field in (('explicit_est_start','est_start'),('explicit_est_end','est_end')):
+        if flag in payload and (type(payload[flag]) is not bool or field not in payload):
+            raise common.PlanningError('invalid_payload','显式时间标记必须为布尔值并带对应时间')
     if "is_fixed" in payload:
         common._clean_bool(payload["is_fixed"], "is_fixed")
     window_edited = any(field in payload for field in ("window_start_at", "window_end_at"))
@@ -723,6 +728,9 @@ def patch_occurrence(occurrence_id: int, payload: Any, now: datetime | None = No
     task = runtime._fetch_task(client, occ["task_id"])
     if not task:
         raise common.PlanningError("not_found", "待办任务不存在", 404)
+
+    if expected_updated_at is not None and occ.get('updated_at') != expected_updated_at:
+        raise common.ConcurrencyRejected('concurrent_modified','待办时间已改变，请重新确认安排',409)
 
     # ── 校验与补丁计算（零写入） ──────────────────────────────────
     main_row: dict[str, Any] = {"updated_at": common._iso(now)}

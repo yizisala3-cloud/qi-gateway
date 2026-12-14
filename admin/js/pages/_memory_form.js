@@ -1,14 +1,15 @@
 // pages/_memory_form.js - 手工新增 / 完整编辑 / 修改类型 共用动态表单
 // 六类连续感结构全部由本模块的中文动态表单生成，用户永不直接编辑 JSON；
 // 普通标签与召回标签是两套独立控件；召回向量和 content_hash 均由服务端维护。
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
-import { modal, confirm, toast, icon } from '../ui.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
+import { modal, confirm, toast, icon } from '../ui.js?v=20261029-qq-planning-r2';
 import {
   toDatetimeLocal, fromDatetimeLocal, stableJson,
   buildEditPatch, isSameMinute, mergeContinuityForSubmit, continuityEquals,
-} from './_memory_patch.js?v=20261027-note-latency-r3';
+} from './_memory_patch.js?v=20261029-qq-planning-r2';
 
-import { createRetroTimeField } from '../lib/retro_time.js?v=20261027-note-latency-r3';
+import { createRetroTimeField } from '../lib/retro_time.js?v=20261029-qq-planning-r2';
+import { acknowledgeMemorySave } from '../lib/memory_motion.js?v=20261029-qq-planning-r2';
 
 /* ---------- 枚举与字段定义 ---------- */
 
@@ -677,16 +678,21 @@ export async function openMemoryForm({ mode = 'create', memory = null, onSaved =
     }
 
     submitBtn.disabled = true;
+    submitBtn.classList.add('memory-is-loading');
+    submitBtn.setAttribute('aria-busy', 'true');
     try {
       const result = await gw(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      await acknowledgeMemorySave(submitBtn);
       toast(successText);
       close();
       if (onSaved) await onSaved(result);
     } catch (error) {
+      submitBtn.classList.remove('memory-is-loading');
+      submitBtn.removeAttribute('aria-busy');
       submitBtn.disabled = false;
       const raw = String(error.message || '保存失败');
       // gw() 的错误形如 "409 Conflict: 中文说明"；业务冲突用弹窗说明。

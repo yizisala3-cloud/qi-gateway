@@ -1,14 +1,17 @@
 // pages/_memory_browser.js - shared library/requests browser with detail panel
-import { gw, query, queryPage, update, count, esc } from '../api.js?v=20261027-note-latency-r3';
+import { gw, query, queryPage, update, count, esc } from '../api.js?v=20261029-qq-planning-r2';
+import { setInlineStat } from '../lib/inline_stats.js?v=20261029-qq-planning-r2';
 import {
-  loading, empty, errorBlock, banner, tag, heatTag, impTag, pagerHtml,
+  loading, empty, errorBlock, banner, tag, impTag, pagerHtml,
   toast, modal, confirm, delegate, icon, fmtDate, createDetailPanel,
-} from '../ui.js?v=20261027-note-latency-r3';
-import { openMemoryForm } from './_memory_form.js?v=20261027-note-latency-r3';
-import { absorbImpactViews, absorbImpactSummary } from '../lib/absorb_display.js?v=20261027-note-latency-r3';
-import { createRecallHistoryView } from './_memory_recall.js?v=20261027-note-latency-r3';
+} from '../ui.js?v=20261029-qq-planning-r2';
+import { openMemoryForm } from './_memory_form.js?v=20261029-qq-planning-r2';
+import { absorbImpactViews, absorbImpactSummary } from '../lib/absorb_display.js?v=20261029-qq-planning-r2';
+import { createRecallHistoryView } from './_memory_recall.js?v=20261029-qq-planning-r2';
+import { toDatetimeLocal, sameInstant } from './_memory_patch.js?v=20261029-qq-planning-r2';
+import { createMemoryMotion } from '../lib/memory_motion.js?v=20261029-paper-r1';
 
-export const ASSET_VERSION = '20261027-note-latency-r3';
+export const ASSET_VERSION = '20261029-qq-planning-r2';
 
 const PAGE_SIZE = 20;
 const REQ_FETCH_LIMIT = 100;
@@ -16,9 +19,6 @@ const REQ_FETCH_LIMIT = 100;
 export const CONTINUITY_TYPE_LABELS = {
   moment: '近期片段', thread: '未完线索', episode: '共同经历', inside_joke: '内部梗',
   profile: '用户资料', interaction_rule: '互动规则',
-};
-const TIME_PRECISION_LABELS = {
-  minute: '精确到分钟', hour: '精确到小时', day: '精确到日期', approximate: '大概时间', unknown: '时间未知',
 };
 const MEMORY_FIELDS = 'id,title,content,content_hash,tags,heat,importance,source,verified,is_active,last_recalled_at,recall_count,created_at,memory_key,supersedes_memory_id,superseded_by_memory_id,superseded_at,continuity_id,continuity_type,continuity_schema_version,continuity_data,source_type,thread_state,evidence_start_time,evidence_end_time,evidence_message_ids,source_time,memory_time,time_precision,evidence_time_precision,recall_scene,recall_tags';
 const MEMORY_CARD_FIELDS = 'id,title,content,tags,heat,importance,verified,is_active,created_at,memory_key,continuity_type,superseded_by_memory_id';
@@ -64,6 +64,30 @@ function typeTag(value) {
   return tag(esc(continuityTypeLabel(value)), 'gold');
 }
 
+function memoryHeatTag(heat) {
+  return tag(`热度 ${(parseFloat(heat) || 0).toFixed(1)}`, 'muted');
+}
+
+function memoryImportanceTag(importance) {
+  return tag(`重要性 ${Number(importance) || 0}`, 'muted');
+}
+
+// Use the same Shanghai wall clock as the edit form, respecting stored precision.
+function memoryTimeLabel(value, precision = 'minute', relative = false) {
+  const local = toDatetimeLocal(value);
+  if (!local) return '时间未知';
+  const [date, time] = local.split('T');
+  const day = date.replaceAll('-', '/');
+  if (precision === 'day') return day;
+  if (precision === 'approximate') return `约 ${day}`;
+  if (precision === 'unknown') return `${day} · 精度未知`;
+  if (precision === 'hour') return `${day} ${time.slice(0, 2)}时`;
+  const today = relative && toDatetimeLocal(new Date().toISOString()).slice(0, 10);
+  return `${date === today ? '今天' : day} ${time}`;
+}
+
+const memoryDetailHeading = (label, name) => `<h4 class="memory-section-title">${icon(name)}<span>${esc(label)}</span><span class="memory-section-rule" aria-hidden="true"></span></h4>`;
+
 function fmtValue(value) {
   if (value === null || value === undefined || value === '') return '-';
   if (Array.isArray(value)) return value.length ? value.map(item => esc(item)).join('、') : '-';
@@ -72,32 +96,41 @@ function fmtValue(value) {
 }
 
 function evidenceRange(memory) {
-  const start = memory.evidence_start_time || memory.source_time;
-  const end = memory.evidence_end_time || memory.source_time;
+  const start = memory.evidence_start_time || memory.source_time || memory.evidence_end_time;
+  const end = memory.evidence_end_time || memory.source_time || start;
   if (!start && !end) return '-';
-  const range = `${esc(fmtDate(start))} ～ ${esc(fmtDate(end || start))}`;
-  const label = TIME_PRECISION_LABELS[memory.evidence_time_precision];
-  return label ? `${range}（${esc(label)}）` : range;
+  const precision = memory.evidence_time_precision || 'minute';
+  const range = sameInstant(start, end) ? memoryTimeLabel(start, precision)
+    : `${memoryTimeLabel(start, precision)} ～ ${memoryTimeLabel(end, precision)}`;
+  return esc(range);
 }
 
 function memoryKvRows(m) {
+  const recallTags = m.recall_tags || [];
+  const hasEvidenceTime = m.evidence_start_time || m.evidence_end_time || m.source_time;
+  const threadStates = { open: '进行中', paused: '已暂停', resolved: '已解决', dissolved: '已自然结束', abandoned: '已放弃', unknown: '未知' };
   return `
-    <div class="kv"><span class="k">正文</span></div>
-    <div class="kv-block"><span class="v copyable-text">${esc(m.content || '-')}</span></div>
-    <div class="kv"><span class="k">状态</span><span class="v">${esc(verifiedMeta(m).label)}</span></div>
-    <div class="kv"><span class="k">连续感类型</span><span class="v">${esc(continuityTypeLabel(m.continuity_type))}</span></div>
-    <div class="kv"><span class="k">热度 / 重要性</span><span class="v">${Number(m.heat ?? 0).toFixed(1)} / ${esc(m.importance ?? '-')}</span></div>
-    <div class="kv"><span class="k">标签</span><span class="v">${(m.tags || []).length ? (m.tags || []).map(t => esc(t)).join('、') : '-'}</span></div>
-    <div class="kv"><span class="k">来源</span><span class="v">${esc(sourceLabel(m.source))}</span></div>
-    ${m.memory_key ? `<div class="kv"><span class="k">主题键</span><span class="v mono text-sm">${esc(m.memory_key)}</span></div>` : ''}
-    ${m.continuity_id ? `<div class="kv"><span class="k">连续感 ID</span><span class="v mono text-sm">${esc(m.continuity_id)}</span></div>` : ''}
-    ${m.thread_state ? `<div class="kv"><span class="k">线索状态</span><span class="v">${esc(m.thread_state)}</span></div>` : ''}
-    <div class="kv"><span class="k">证据时间</span><span class="v">${evidenceRange(m)}</span></div>
-    <div class="kv"><span class="k">记忆时间</span><span class="v">${esc(m.memory_time ? fmtDate(m.memory_time) : '-')}（${TIME_PRECISION_LABELS[m.time_precision] || TIME_PRECISION_LABELS.unknown}）</span></div>
-    ${m.recall_scene ? `<div class="kv"><span class="k">召回场景</span></div><div class="kv-block"><span class="v">${esc(m.recall_scene)}</span></div>` : ''}
-    ${(m.recall_tags || []).length ? `<div class="kv"><span class="k">召回标签</span><span class="v">${m.recall_tags.map(t => esc(t)).join('、')}</span></div>` : ''}
-    <div class="kv"><span class="k">创建时间</span><span class="v">${esc(fmtDate(m.created_at))}</span></div>
-    <div class="kv"><span class="k">最近召回</span><span class="v">${esc(fmtDate(m.last_recalled_at))} · ${esc(m.recall_count ?? 0)} 次</span></div>
+    <section class="memory-detail-section" aria-label="记忆内容">
+      ${memoryDetailHeading('记忆内容', 'scroll')}
+      <div class="memory-content copyable-text">${esc(m.content || '-')}</div>
+      ${(m.tags || []).length ? `<div class="tag-row memory-content-tags" aria-label="普通标签">${m.tags.map(t => tag(esc(t), 'muted')).join('')}</div>` : ''}
+    </section>
+    <section class="memory-detail-section" aria-label="时间与召回">
+      ${memoryDetailHeading('时间与召回', 'clock')}
+      <div class="memory-time-grid">
+        <div class="memory-time-card"><span>${icon('clock')}记忆时间</span><strong>${esc(memoryTimeLabel(m.memory_time, m.time_precision || 'unknown'))}</strong></div>
+        <div class="memory-time-card"><span>${icon('clock')}最近召回</span><strong>${m.last_recalled_at ? esc(memoryTimeLabel(m.last_recalled_at, 'minute', true)) : '尚未召回'}</strong><small>累计 ${esc(m.recall_count ?? 0)} 次</small></div>
+      </div>
+      ${m.thread_state ? `<div class="kv"><span class="k">线索状态</span><span class="v">${esc(threadStates[m.thread_state] || m.thread_state)}</span></div>` : ''}
+    </section>
+    ${m.recall_scene ? `<section class="memory-detail-section" aria-label="召回场景">${memoryDetailHeading('召回场景', 'activity')}<div class="memory-content copyable-text">${esc(m.recall_scene)}</div></section>` : ''}
+    ${hasEvidenceTime || recallTags.length ? `<details class="memory-more">
+      <summary>${icon('layers')}<span>更多信息</span>${icon('chevron-down', 'memory-more-chevron')}</summary>
+      <div class="memory-more-body">
+        ${hasEvidenceTime ? `<div class="kv"><span class="k">证据时间</span><span class="v">${evidenceRange(m)}</span></div>` : ''}
+        ${recallTags.length ? `<div class="kv"><span class="k">召回标签</span><span class="v">${recallTags.map(t => esc(t)).join('、')}</span></div>` : ''}
+      </div>
+    </details>` : ''}
   `;
 }
 
@@ -118,7 +151,7 @@ function requestKvRows(r) {
     ${r.related_request_id ? `<div class="kv"><span class="k">相似申请</span><span class="v">#${esc(r.related_request_id)}</span></div>` : ''}
     <div class="kv"><span class="k">原文证据</span><span class="v">${(r.evidence_message_ids || []).map(id => `#${esc(id)}`).join('、') || '-'}</span></div>
     <div class="kv"><span class="k">证据时间</span><span class="v">${evidenceRange(r)}</span></div>
-    <div class="kv"><span class="k">记忆时间</span><span class="v">${esc(r.memory_time ? fmtDate(r.memory_time) : '-')}（${TIME_PRECISION_LABELS[r.time_precision] || TIME_PRECISION_LABELS.unknown}）</span></div>
+    <div class="kv"><span class="k">记忆时间</span><span class="v">${esc(memoryTimeLabel(r.memory_time, r.time_precision || 'unknown'))}</span></div>
     ${r.recall_scene ? `<div class="kv"><span class="k">召回场景</span></div><div class="kv-block"><span class="v">${esc(r.recall_scene)}</span></div>` : ''}
     ${(r.recall_tags || []).length ? `<div class="kv"><span class="k">召回标签</span><span class="v">${r.recall_tags.map(t => esc(t)).join('、')}</span></div>` : ''}
     <div class="kv"><span class="k">来源消息</span><span class="v">#${esc(r.source_message_id ?? '-')} · 会话 ${esc(r.conversation_id || '-')}</span></div>
@@ -334,6 +367,7 @@ export function createMemoryBrowser({
   showTypeFilter = true,
   showViewTabs = true,
   showRecallTab = false,
+  showStatistics = false,
   defaultView = 'library',
   titlePrefix = '',
 }) {
@@ -367,7 +401,7 @@ export function createMemoryBrowser({
     selected: null, // {kind:'mem'|'req', id}
   };
 
-  host.classList.add('page-with-detail');
+  host.classList.add('page-with-detail', 'memory-browser');
   host.innerHTML = `
     <div class="page-main">
       ${showViewTabs ? `
@@ -384,19 +418,23 @@ export function createMemoryBrowser({
   let disposed = false;
   let detailSequence = 0;
   let listSequence = 0;
-  const panel = createDetailPanel(host, { onDismiss: invalidateDetail });
+  let pendingCountSequence = 0;
+  const panel = createDetailPanel(host, { fitViewport: true, centeredTablet: true, onDismiss: invalidateDetail });
+  const motion = createMemoryMotion(host, panel);
   const pwd = host;
   let recallView = null;
 
   // One identity spans view navigation AND detail loading. A later user action
   // invalidates both awaits, including their failure paths.
   function invalidateDetail() {
+    motion.cancelPage();
     ++detailSequence;
     state.selected = null;
   }
 
   function selectDetail(kind, id) {
     if (disposed) return null;
+    motion.beginDetail(id);
     state.selected = { kind, id: Number(id) };
     return ++detailSequence;
   }
@@ -422,18 +460,21 @@ export function createMemoryBrowser({
     }
     if (state.view === 'recall') {
       recallView = createRecallHistoryView({ body, panel, onOpenMemory: openMemory,
-        onSelectSnapshot: invalidateDetail, typeLabel: continuityTypeLabel });
+        onSelectSnapshot: invalidateDetail, typeLabel: continuityTypeLabel,
+        renderCards: motion.renderList, onRefresh: refreshWithFeedback });
       return recallView.mount();
     }
     body.innerHTML = state.view === 'library' ? libraryShell() : requestsShell();
+    motion.syncTabs();
     wireControls();
-    return state.view === 'library' ? loadLibrary() : loadRequests();
+    return loadCurrentList();
   }
 
   function libraryShell() {
     return `
-      <div class="subtabs">
+      <div class="subtabs memory-library-tabs">
         ${LIB_TABS.map((t) => `<button class="subtab ${state.libTab === t.key ? 'active' : ''}" data-act="lib-tab" data-tab="${t.key}">${t.label}</button>`).join('')}
+        ${showStatistics ? '<span class="inline-stat memory-library-count" data-library-count role="status" hidden></span>' : ''}
       </div>
       <div class="toolbar">
         <div class="search-box">${icon('search')}<input type="search" id="lib-search" placeholder="搜索标题或内容…" value="${esc(state.search)}"></div>
@@ -468,7 +509,12 @@ export function createMemoryBrowser({
         <div class="search-box">${icon('search')}<input type="search" id="req-search" placeholder="搜索当前结果内的标题 / 内容 / 编号…" value="${esc(state.reqSearch)}"></div>
         <button class="btn btn-secondary" data-act="refresh">${icon('refresh')}刷新</button>
       </div>
-      <p class="muted text-sm" style="margin:0 0 12px" data-help-note="记忆审核">episode、profile、interaction_rule 会进入审核队列；moment、thread、inside_joke 校验通过且召回场景与向量就绪后直接写入正式记忆，否则同样进入审核队列。搜索作用于最近 ${REQ_FETCH_LIMIT} 条申请。</p>
+      <div class="memory-review-head">
+        <div class="memory-review-help">
+          <p class="muted text-sm" data-help-note="记忆审核">episode、profile、interaction_rule 会进入审核队列；moment、thread、inside_joke 校验通过且召回场景与向量就绪后直接写入正式记忆，否则同样进入审核队列。搜索作用于最近 ${REQ_FETCH_LIMIT} 条申请。</p>
+        </div>
+        ${showStatistics ? '<span class="inline-stat inline-stat-small" data-pending-count role="status" hidden></span>' : ''}
+      </div>
       <div id="req-list">${loading()}</div>
       <div id="req-pager"></div>`;
   }
@@ -497,9 +543,11 @@ export function createMemoryBrowser({
     if (disposed) return;
     const list = body.querySelector('#lib-list');
     const pager = body.querySelector('#lib-pager');
+    const totalBadge = body.querySelector('[data-library-count]');
     if (!list) return;
     const task = ++listSequence;
-    list.innerHTML = loading();
+    if (!list.querySelector('.mem-card')) list.innerHTML = loading();
+    list.setAttribute('aria-busy', 'true');
     pager.innerHTML = '';
     try {
       const eq = { is_active: state.libTab !== 'archived' };
@@ -511,12 +559,20 @@ export function createMemoryBrowser({
         limit: PAGE_SIZE, offset: state.page * PAGE_SIZE, eq, search: state.search,
       });
       if (!isCurrentList(task, list)) return;
-      list.innerHTML = data.length ? data.map(renderMemoryCard).join('') : empty('没有符合条件的记忆');
+      motion.renderList(list, data.length ? data.map(renderMemoryCard).join('') : empty('没有符合条件的记忆'));
       pager.innerHTML = pagerHtml(state.page, Math.max(1, Math.ceil(total / PAGE_SIZE)), total);
+      const totalLabel = state.search || state.type || state.libTab === 'verified'
+        ? `符合条件 ${total} 条` : state.libTab === 'archived' ? `已归档 ${total} 条` : `记忆${total}条`;
+      setInlineStat(totalBadge, totalLabel);
       highlightSelected();
+      return true;
     } catch (error) {
       if (!isCurrentList(task, list)) return;
+      setInlineStat(totalBadge, '');
       list.innerHTML = errorBlock(`记忆列表读取失败：${esc(error.message)}`);
+      return false;
+    } finally {
+      if (isCurrentList(task, list)) list.removeAttribute('aria-busy');
     }
   }
 
@@ -530,8 +586,8 @@ export function createMemoryBrowser({
             <div class="mem-snippet">${esc((m.content || '').slice(0, 160))}</div>
             <div class="tag-row mt8">
               ${tag(vm.label, vm.tone)}
-              ${heatTag(m.heat)}
-              ${impTag(m.importance)}
+              ${memoryHeatTag(m.heat)}
+              ${memoryImportanceTag(m.importance)}
               ${typeTag(m.continuity_type)}
               ${(m.tags || []).slice(0, 3).map((t) => tag(esc(t), 'slate')).join('')}
               ${m.memory_key ? tag(`<span class="mono">${esc(m.memory_key)}</span>`, 'slate') : ''}
@@ -548,7 +604,8 @@ export function createMemoryBrowser({
     const list = body.querySelector('#req-list');
     if (!list) return;
     const task = ++listSequence;
-    list.innerHTML = loading();
+    if (!list.querySelector('.mem-card')) list.innerHTML = loading();
+    list.setAttribute('aria-busy', 'true');
     try {
       const eq = {};
       if (state.reqStatus) eq.status = state.reqStatus;
@@ -563,9 +620,13 @@ export function createMemoryBrowser({
       state.reqRows = rows;
       state.reqPage = Math.min(state.reqPage, Math.max(0, Math.ceil(state.reqRows.length / PAGE_SIZE) - 1));
       renderRequestList();
+      return true;
     } catch (error) {
       if (!isCurrentList(task, list)) return;
       list.innerHTML = errorBlock(`申请列表读取失败：${esc(error.message)}`);
+      return false;
+    } finally {
+      if (isCurrentList(task, list)) list.removeAttribute('aria-busy');
     }
   }
 
@@ -587,9 +648,9 @@ export function createMemoryBrowser({
     const rows = filteredRequests();
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     const slice = rows.slice(state.reqPage * PAGE_SIZE, (state.reqPage + 1) * PAGE_SIZE);
-    list.innerHTML = slice.length ? slice.map(renderRequestCard).join('')
+    motion.renderList(list, slice.length ? slice.map(renderRequestCard).join('')
       : (state.reqRows.length ? empty('当前结果中没有匹配的申请', '试试调整搜索关键词')
-        : empty(state.reqStatus === 'pending' ? '当前没有待审核的记忆申请' : '没有符合条件的申请'));
+        : empty(state.reqStatus === 'pending' ? '当前没有待审核的记忆申请' : '没有符合条件的申请')));
     pager.innerHTML = rows.length > PAGE_SIZE
       ? pagerHtml(state.reqPage, pages, rows.length)
       : (rows.length ? `<div class="pagination"><span class="page-info">共 ${rows.length} 条</span></div>` : '');
@@ -657,9 +718,8 @@ export function createMemoryBrowser({
     let actions = '';
     if (isCurrent) {
       actions += `
-        <button class="btn btn-secondary btn-sm" data-act="mem-edit" data-id="${m.id}">${icon('edit')}编辑</button>
-        <button class="btn btn-secondary btn-sm" data-act="mem-change-type" data-id="${m.id}">${icon('layers')}修改类型</button>
-        ${canUndo ? `<button class="btn btn-danger-line btn-sm" data-act="mem-undo" data-id="${m.id}">${icon('refresh')}撤销最近一次类型修改</button>` : ''}`;
+        <button class="btn btn-primary btn-sm" data-act="mem-edit" data-id="${m.id}">${icon('edit')}编辑</button>
+        <button class="btn btn-secondary btn-sm" data-act="mem-change-type" data-id="${m.id}">${icon('layers')}修改类型</button>`;
     }
     if (m.verified === 'pending' && m.is_active && !isSuperseded) {
       actions += `
@@ -667,22 +727,24 @@ export function createMemoryBrowser({
         <button class="btn btn-danger-line btn-sm" data-act="mem-reject" data-id="${m.id}">${icon('x')}驳回</button>`;
     }
     if (isCurrent) {
-      actions += `<button class="btn btn-danger-line btn-sm" data-act="mem-archive" data-id="${m.id}">${icon('archive')}归档</button>`;
+      actions += `<button class="btn btn-secondary btn-sm" data-act="mem-archive" data-id="${m.id}">${icon('archive')}归档</button>`;
+      if (canUndo) actions += `<button class="btn btn-secondary btn-sm memory-undo" data-act="mem-undo" data-id="${m.id}">${icon('refresh')}撤销最近一次类型修改</button>`;
     }
     if (isArchived) {
       // 自然归档：隐藏编辑与修改类型，只保留恢复。
       actions += `<button class="btn btn-primary btn-sm" data-act="mem-restore" data-id="${m.id}">${icon('refresh')}恢复</button>`;
     }
-    if (evidence.length) actions += `<button class="btn btn-quiet btn-sm" data-act="mem-evidence" data-id="${m.id}">${icon('message')}查看原文证据</button>`;
-    if (hasVersions) actions += `<button class="btn btn-quiet btn-sm" data-act="mem-versions" data-id="${m.id}">${icon('layers')}查看版本关系</button>`;
-    actions += `<button class="btn btn-quiet btn-sm" data-act="mem-trail" data-id="${m.id}">${icon('clock')}查看审核记录</button>`;
+    let secondaryActions = '';
+    if (evidence.length) secondaryActions += `<button class="btn btn-quiet btn-sm" data-act="mem-evidence" data-id="${m.id}">${icon('message')}查看原文证据</button>`;
+    if (hasVersions) secondaryActions += `<button class="btn btn-quiet btn-sm" data-act="mem-versions" data-id="${m.id}">${icon('layers')}查看版本关系</button>`;
+    secondaryActions += `<button class="btn btn-quiet btn-sm" data-act="mem-trail" data-id="${m.id}">${icon('clock')}审核记录</button>`;
     panel.render({
       title: `#${m.id} · <span class="copyable-text">${esc(m.title || '(未命名)')}</span>`,
-      badges: tag(vm.label, vm.tone) + typeTag(m.continuity_type) + (isSuperseded ? tag('历史版本', 'muted') : ''),
+      badges: tag(vm.label, vm.tone) + typeTag(m.continuity_type) + memoryHeatTag(m.heat) + memoryImportanceTag(m.importance) + (isSuperseded ? tag('历史版本', 'muted') : ''),
       html: memoryKvRows(m) + (isSuperseded
         ? `<div class="kv"><span class="k">说明</span><span class="v muted">这条记忆已被新版本替代：可以查看，但不能编辑、恢复或参与召回。</span></div>`
         : (isArchived ? `<div class="kv"><span class="k">说明</span><span class="v muted">自然归档记忆：可查看与恢复，不能直接编辑或修改类型。</span></div>` : '')),
-      actions,
+      actions: `${memoryDetailHeading('操作', 'grid')}<div class="memory-actions-main">${actions}</div><div class="memory-actions-secondary">${secondaryActions}</div>`,
     });
   }
 
@@ -1052,10 +1114,34 @@ export function createMemoryBrowser({
     await loadCurrentList();
   }
 
+  async function loadPendingCount() {
+    const pendingCountBadge = body.querySelector('[data-pending-count]');
+    if (!pendingCountBadge) return;
+    const task = ++pendingCountSequence;
+    const isCurrent = () => !disposed && task === pendingCountSequence && body.contains(pendingCountBadge);
+    try {
+      const total = await count('memory_requests', { eq: { status: 'pending' } });
+      if (!isCurrent()) return;
+      setInlineStat(pendingCountBadge, total ? `待审核${total}条` : '无待审核');
+    } catch (error) {
+      if (!isCurrent()) return;
+      setInlineStat(pendingCountBadge, '');
+      console.warn('待审核数量读取失败', error);
+    }
+  }
+
   function loadCurrentList() {
     if (disposed) return;
+    void loadPendingCount();
     if (state.view === 'recall') return recallView?.reload();
     return state.view === 'library' ? loadLibrary() : loadRequests();
+  }
+
+  async function refreshWithFeedback(button, read = loadCurrentList) {
+    const finish = motion.busy(button);
+    let success = false;
+    try { success = await read() === true; }
+    finally { finish(success); }
   }
 
   async function setView(view) {
@@ -1180,9 +1266,10 @@ export function createMemoryBrowser({
       state.libTab = el.dataset.tab;
       state.page = 0;
       body.querySelectorAll('.subtab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.libTab));
+      motion.syncTabs();
       loadLibrary();
     },
-    refresh: () => loadCurrentList(),
+    refresh: (el) => refreshWithFeedback(el),
     page: (el) => {
       if (state.view === 'library') { state.page = Number(el.dataset.p); loadLibrary(); }
       else { state.reqPage = Number(el.dataset.p); renderRequestList(); }
@@ -1224,6 +1311,7 @@ export function createMemoryBrowser({
           body: JSON.stringify({}),
         });
         toast('已归档');
+        await motion.removeCard(body.querySelector(`[data-act="open-mem"][data-id="${el.dataset.id}"]`));
         await refreshAfterWrite(result, task);
       } catch (error) {
         const raw = String(error.message || '');
@@ -1337,6 +1425,8 @@ export function createMemoryBrowser({
       recallView?.dispose();
       recallView = null;
       removeDelegation();
+      motion.dispose();
       panel.dispose();
+      host.classList.remove('memory-browser', 'detail-modal');
     } };
 }

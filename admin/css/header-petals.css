@@ -1,0 +1,70 @@
+/* Loose petals only: never replace or transform the original divider. */
+.header-petals {
+  display: none;
+  position: absolute;
+  right: var(--phr-right-gap, 0px);
+  top: calc(6px - var(--phr-right-w) * 116.5 / 716);
+  width: var(--phr-right-w);
+  height: calc(var(--phr-right-w) * 371 / 716 + 160px);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+}
+.header-petal-flight {
+  position: absolute;
+  left: calc(var(--phr-right-w) * var(--petal-x) / 716 - 10px);
+  top: calc(var(--phr-right-w) * var(--petal-y) / 716 - 5px);
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+}
+.header-petal-sprite {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: url('/admin/assets/ornaments/wisteria-petals-v1.png') var(--petal-sprite) / 200% 200% no-repeat;
+  transform-origin: 50% 35%;
+}
+.header-petal-flight--1 {
+  --petal-x: 296; --petal-y: 217; --petal-drift: -28px;
+  --petal-delay: -1s; --petal-sprite: 0% 0%;
+}
+.header-petal-flight--2 {
+  --petal-x: 543; --petal-y: 310; --petal-drift: -38px;
+  --petal-delay: -5.5s; --petal-sprite: 100% 0%;
+}
+.header-petal-flight--3 {
+  --petal-x: 378; --petal-y: 155; --petal-drift: 12px;
+  --petal-delay: -10s; --petal-sprite: 0% 100%;
+}
+.header-petal-flight--4 {
+  --petal-x: 658; --petal-y: 267; --petal-drift: -22px;
+  --petal-delay: -14.5s; --petal-sprite: 100% 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .page-head-rule[data-variant="wisteria"] > .header-petals[data-ready] { display: block; }
+  .header-petal-flight {
+    animation: header-petal-fall 18s linear var(--petal-delay) infinite both;
+  }
+  .header-petal-sprite {
+    animation: header-petal-turn 18s ease-in-out var(--petal-delay) infinite both;
+  }
+}
+.header-petals[data-paused] :is(.header-petal-flight, .header-petal-sprite) {
+  animation-play-state: paused;
+}
+@keyframes header-petal-fall {
+  0% { opacity: 0; transform: translate(0, 0); }
+  4% { opacity: .68; }
+  15% { opacity: .62; transform: translate(calc(var(--petal-drift) * .55), 38px); }
+  27% { opacity: .4; transform: translate(calc(var(--petal-drift) * .3), 79px); }
+  37% { opacity: .12; }
+  43%, 100% { opacity: 0; transform: translate(var(--petal-drift), 138px); }
+}
+@keyframes header-petal-turn {
+  0% { transform: rotate(-12deg) scaleX(.9); }
+  15% { transform: rotate(24deg) scaleX(.62); }
+  29% { transform: rotate(-20deg) scaleX(1); }
+  43%, 100% { transform: rotate(48deg) scaleX(.78); }
+}

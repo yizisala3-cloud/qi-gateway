@@ -44,9 +44,8 @@ class CredentialApiTests(unittest.TestCase):
             "CONTINUITY_BASE_URL": "https://cont.example.com/v1",
             "RUMINATION_API_KEY": "",
             "RUMINATION_BASE_URL": "",
-            "MEMORY_PLUGIN_TOKEN": "plugin-token-1234567890",
             "MCP_MEMORY_TOKEN": "",
-            "TODO_PLUGIN_TOKEN": "",
+            "TODO_PLUGIN_TOKEN": "todo-token-1234567890",
         }
         for name, value in base.items():
             patch = mock.patch.object(credential_api.cfg, name, value)
@@ -84,17 +83,17 @@ class CredentialApiTests(unittest.TestCase):
             "sk-upstream-real-value-123456",
             "sk-analysis-real-value-123456",
             "sk-continuity-real-value-12345",
-            "plugin-token-1234567890",
+            "todo-token-1234567890",
         ):
             self.assertNotIn(secret, body)
         data = response.json()
         self.assertTrue(data["key_ref_ready"])
         by_id = {c["credential_id"]: c for c in data["credentials"]}
-        # 白名单固定：模型 Key + 插件 / MCP / 待办 Token
+        # 白名单固定：模型 Key + MCP / 待办 Token
         self.assertEqual(
             set(by_id),
             {"upstream", "analysis", "continuity", "rumination",
-             "memory_plugin", "mcp_memory", "todo_plugin"})
+             "mcp_memory", "todo_plugin"})
         upstream = by_id["upstream"]
         self.assertTrue(upstream["configured"])
         self.assertEqual(upstream["source"], "UPSTREAM_API_KEY")
@@ -145,7 +144,7 @@ class CredentialApiTests(unittest.TestCase):
 
     def test_reveal_unknown_credential_returns_404(self):
         response = self.http.post(
-            "/admin/api/config/credentials/not-a-credential/reveal",
+            "/admin/api/config/credentials/memory_plugin/reveal",
             headers=self.auth)
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error_code"], "unknown_credential")

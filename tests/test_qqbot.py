@@ -38,7 +38,7 @@ class Transport:
 
 class Model:
     def __init__(self): self.calls=[];self.result={"send":True,"text":"测试回复","sticker_ids":[]};self.wait=None
-    async def generate(self,history,query,proactive=False):
+    async def generate(self,history,query,proactive=False,*,reminder=False):
         self.calls.append((history,query,proactive))
         if self.wait: await self.wait.wait()
         return dict(self.result)
@@ -231,7 +231,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.prepare();self.clock.advance(100)
         self.model.wait=asyncio.Event()
         task=asyncio.create_task(self.runtime.proactive_once())
-        await asyncio.sleep(0);await asyncio.sleep(0)
+        await wait_until(lambda: len(self.model.calls)==2)
         self.assertEqual(len(self.model.calls),2)
         await self.runtime.ingest(event(2,'我回来了'))
         await asyncio.wait_for(task,0.5)
@@ -292,3 +292,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.model.wait.set();await task
         self.assertEqual(self.runtime.store.counts(),{})
         self.assertFalse(await self.runtime.ingest(event(2,"第二问")))
+
+
+async def wait_until(condition):
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(.001)

@@ -1,9 +1,9 @@
 // pages/logs.js - 全网关报错日志：真实查询 / 筛选 / 分页 / 详情（§36 批次）
 // 数据全部来自 /admin/api/logs* 只读接口；无 mock fallback。
-import { gw, esc } from '../api.js?v=20261027-note-latency-r3';
+import { gw, esc } from '../api.js?v=20261029-qq-planning-r2';
 import {
   loading, empty, errorBlock, tag, toast, modal, delegate, icon,
-} from '../ui.js?v=20261027-note-latency-r3';
+} from '../ui.js?v=20261029-qq-planning-r2';
 
 const LEVEL_META = {
   WARNING: { label: '警告', tone: 'amber' },
@@ -22,7 +22,7 @@ const OUTCOME_LABELS = {
 };
 // TASK-02：密钥用途标签（与后端 credential_role 对应）
 const ROLE_LABELS = {
-  chat: '聊天转发', analysis: '记忆总结', continuity: '连续感',
+  chat: '聊天转发', analysis: '记忆分析 / 向量', continuity: '连续感',
   rumination: '反刍', memory: '记忆', database: '数据库',
 };
 const TIME_PRESETS = [
@@ -517,7 +517,7 @@ export default {
               ${outcomeTag(g.outcome)}
             </div>
           </div>
-          <div class="card-side"><button class="btn btn-quiet btn-sm">${icon('info')}详情</button></div>
+          <div class="card-side"><button class="btn btn-quiet btn-sm">详情${icon('info')}</button></div>
         </div>
       </div>`).join('');
   },
@@ -685,7 +685,7 @@ export default {
       ${latest.stack_trace ? preBlock(latest.stack_trace) : '<p class="muted text-sm">此记录未附异常堆栈（warning 或无异常对象的记录没有堆栈）。</p>'}
       ${latest.stack_trace ? `<div style="margin-top:4px"><button class="btn btn-quiet btn-sm" data-copy="stack">${icon('copy')}复制堆栈</button></div>` : ''}
       ${truncatedNote}
-      <div class="section-title">关联样本（最近 ${esc(samples.length)} / 共 ${esc(g.event_count ?? 0)} 次）</div>
+      <div class="section-title">关联样本<span class="inline-stat inline-stat-small">最近 ${esc(samples.length)} / 共 ${esc(g.event_count ?? 0)} 次</span></div>
       <p class="muted text-sm" data-help-note="日志样本">样本只列出最近事件；不同 request_id 的其余发生不在样本内，不代表同一来源。</p>
       ${sampleRows || '<p class="muted">没有可显示的样本。</p>'}`;
   },

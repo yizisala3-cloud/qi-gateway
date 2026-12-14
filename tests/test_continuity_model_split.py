@@ -1,8 +1,7 @@
 """Contract tests for the independent CONTINUITY_* model provider split.
 
 Continuity text extraction (formal pipeline + Shadow Preview) must use
-CONTINUITY_* exclusively, while legacy memory extraction and embedding keep
-using ANALYSIS_*.
+CONTINUITY_* exclusively, while embedding keeps using ANALYSIS_*.
 """
 from __future__ import annotations
 
@@ -33,12 +32,11 @@ from gateway.config import cfg
 from gateway.memory_continuity import ContinuityPipelineError, run_continuity_digest, run_continuity_digest_if_due
 from gateway.memory_continuity_shadow import (
     ShadowPreviewError,
-    _analysis_configured,
     _continuity_analysis_configured,
     extract_continuity_candidates,
     run_shadow_preview,
 )
-from gateway.memory_extract import DigestPipelineError, _extract_memories, _get_embedding_sync, run_memory_digest
+from gateway.memory_extract import DigestPipelineError, _get_embedding_sync
 
 SHADOW_MODULE = "gateway.memory_continuity_shadow"
 EXTRACT_MODULE = "gateway.memory_extract"
@@ -136,29 +134,16 @@ class ContinuityProviderRequestTests(unittest.TestCase):
 class SeparateProviderRoutingTests(unittest.TestCase):
     """Requirement 2: distinct values keep both pipelines on their own config."""
 
-    def test_legacy_extraction_and_embedding_still_use_analysis(self):
-        extract_http = _CapturingHttpClient(_HttpResponse({
-            "choices": [{"message": {"content": '{"memories":[]}'}}],
-        }))
+    def test_embedding_still_uses_analysis_environment(self):
         embedding_http = _CapturingHttpClient(_HttpResponse({
             "data": [{"embedding": [0.5, 0.25]}],
         }))
         context = []
         _apply(_patch_config(**CONTINUITY_ENV, **ANALYSIS_ENV), context)
-        with patch(f"{EXTRACT_MODULE}.httpx.Client", extract_http):
-            memories, output = _extract_memories("对话内容")
         with patch(f"{EXTRACT_MODULE}.httpx.Client", embedding_http):
             embedding = _get_embedding_sync("一段需要向量化的记忆内容")
         for item in context:
             item.__exit__(None, None, None)
-
-        self.assertEqual(memories, [])
-        self.assertEqual(len(extract_http.calls), 1)
-        extract_call = extract_http.calls[0]
-        self.assertEqual(extract_call["url"], "https://analysis.example/v1/chat/completions")
-        self.assertEqual(extract_call["headers"]["Authorization"], "Bearer analysis-key")
-        self.assertEqual(extract_call["json"]["model"], "analysis-model")
-        self.assertIn("analysis-key", json.dumps(extract_http.calls))
 
         self.assertEqual(embedding, [0.5, 0.25])
         embedding_call = embedding_http.calls[0]
@@ -264,7 +249,6 @@ class ContinuityNotConfiguredTests(unittest.TestCase):
         _apply(_patch_config(**{**CONTINUITY_ENV, "CONTINUITY_API_KEY": ""}, **ANALYSIS_ENV), context)
         try:
             self.assertFalse(_continuity_analysis_configured())
-            self.assertTrue(_analysis_configured())
         finally:
             for item in context:
                 item.__exit__(None, None, None)
@@ -343,42 +327,6 @@ class AnalysisMissingContinuityStillWorksTests(unittest.TestCase):
         failed.assert_called_once()
 
 
-class LegacyDigestUnaffectedTests(unittest.TestCase):
-    """Requirement 5: legacy digest keeps its ANALYSIS_* contract."""
-
-    def test_legacy_digest_still_requires_analysis_before_database(self):
-        context = []
-        _apply(_patch_config(**{**ANALYSIS_ENV, "ANALYSIS_API_KEY": ""}, **CONTINUITY_ENV), context)
-        database = Mock()
-        try:
-            with patch(f"{EXTRACT_MODULE}._client", database):
-                with self.assertRaises(DigestPipelineError) as raised:
-                    run_memory_digest("manual_preview", "preview")
-        finally:
-            for item in context:
-                item.__exit__(None, None, None)
-
-        self.assertEqual(raised.exception.code, "analysis_not_configured")
-        database.assert_not_called()
-
-    def test_legacy_analysis_configured_stays_analysis_only(self):
-        from gateway.memory_extract import _analysis_configured as legacy_configured
-
-        context = []
-        _apply(_patch_config(**ANALYSIS_ENV, **CONTINUITY_ENV), context)
-        try:
-            self.assertTrue(legacy_configured())
-        finally:
-            for item in context:
-                item.__exit__(None, None, None)
-
-        context = []
-        _apply(_patch_config(**{**ANALYSIS_ENV, "ANALYSIS_API_KEY": ""}, **CONTINUITY_ENV), context)
-        try:
-            self.assertFalse(legacy_configured())
-        finally:
-            for item in context:
-                item.__exit__(None, None, None)
 
 
 class _ReadOnlyQuery:

@@ -1,11 +1,9 @@
-import asyncio
 import importlib.util
-import json
 import sys
 import types
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 if "dotenv" not in sys.modules and importlib.util.find_spec("dotenv") is None:
     dotenv = types.ModuleType("dotenv")
@@ -199,7 +197,7 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(client.rpc_payload["p_rate_limit"], 6)
         self.assertEqual(client.rpc_payload["p_update_mode"], "append")
         self.assertIsNone(client.rpc_payload["p_memory_key"])
-        self.assertEqual(client.rpc_payload["p_source"], "orangechat_plugin")
+        self.assertEqual(client.rpc_payload["p_source"], "mcp_memory")
         self.assertNotIn("plugin_token", client.rpc_payload)
         self.assertNotIn("service_role", " ".join(client.rpc_payload))
         self.assertEqual(client.table_names, [])
@@ -218,7 +216,7 @@ class PersistenceTests(unittest.TestCase):
             patch(f"{MODULE}.get_client", return_value=client),
             patch(f"{MODULE}._get_embedding_sync") as embed,
         ):
-            result = create_memory_request(payload, source="mcp_memory")
+            result = create_memory_request(payload)
         self.assertEqual(client.rpc_name, "create_memory_request_v4")
         self.assertEqual(result["requires_user_review"], True)
         self.assertEqual(result["status"], "pending")
@@ -280,7 +278,7 @@ class PersistenceTests(unittest.TestCase):
                 continuity_type="moment",
                 continuity_data={"scene": "聊天", "event": "确认", "moment_state": "standalone"},
                 recall_scene="当叶子提到那天的约定时",
-            ), source="mcp_memory")
+            ))
 
         self.assertEqual(client.rpc_name, "create_memory_request_v4")
         self.assertNotIn("p_recall_embedding", client.rpc_payload)
@@ -288,7 +286,7 @@ class PersistenceTests(unittest.TestCase):
 
     def test_server_controlled_assistant_cannot_be_overridden(self):
         with self.assertRaises(MemoryRequestError) as raised:
-            create_memory_request(_payload(), source="mcp_memory", assistant_id="server-assistant")
+            create_memory_request(_payload(), assistant_id="server-assistant")
         self.assertEqual(raised.exception.code, "invalid_payload")
 
     def test_recall_fields_reach_the_pending_request_rpc_without_embedding(self):
@@ -324,10 +322,11 @@ class PersistenceTests(unittest.TestCase):
                 continuity_data={"scene": "聊天", "event": "确认", "moment_state": "standalone"},
                 recall_scene="当叶子提到那天的约定时",
                 recall_tags=["约定"],
-            ), source="mcp_memory")
+            ))
 
         embed.assert_called_once_with("当叶子提到那天的约定时")
         self.assertEqual(client.rpc_payload["p_recall_embedding"], [0.1, 0.2])
+        self.assertEqual(client.rpc_payload["p_reviewed_by"], "mcp_ai")
 
     def test_blank_recall_scene_never_generates_a_recall_embedding(self):
         client = _Client(rpc_result={
@@ -342,7 +341,7 @@ class PersistenceTests(unittest.TestCase):
             result = create_memory_request(_payload(
                 continuity_type="moment",
                 continuity_data={"scene": "聊天", "event": "确认", "moment_state": "standalone"},
-            ), source="mcp_memory")
+            ))
 
         embed.assert_not_called()
         self.assertEqual(client.rpc_name, "create_memory_request_v4")
@@ -362,7 +361,7 @@ class PersistenceTests(unittest.TestCase):
                 continuity_type="moment",
                 continuity_data={"scene": "聊天", "event": "确认", "moment_state": "standalone"},
                 recall_scene="当叶子提到那天的约定时",
-            ), source="mcp_memory")
+            ))
 
         self.assertEqual(client.rpc_name, "create_memory_request_v4")
         self.assertNotIn("p_recall_embedding", client.rpc_payload)
@@ -382,7 +381,7 @@ class PersistenceTests(unittest.TestCase):
                 continuity_type="moment",
                 continuity_data={"scene": "聊天", "event": "确认", "moment_state": "standalone"},
                 recall_scene="当叶子提到那天的约定时",
-            ), source="mcp_memory")
+            ))
 
         self.assertEqual(client.rpc_name, "create_memory_request_v4")
         self.assertEqual(result["requires_user_review"], True)
@@ -465,45 +464,6 @@ class PersistenceTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "rate_limited")
         self.assertEqual(raised.exception.status_code, 429)
-
-
-class RecallEmbeddingApiErrorTests(unittest.TestCase):
-    def _request(self, token="plugin-token"):
-        return SimpleNamespace(
-            headers={"authorization": f"Bearer {token}"},
-            json=AsyncMock(return_value={
-                "assistant_id": "assistant-1",
-                "content": "用户希望以后尽量安排安静的清晨活动。",
-                "reason": "这是长期稳定的生活偏好。",
-                "continuity_type": "moment",
-                "continuity_data": {"scene": "聊天", "event": "确认", "moment_state": "standalone"},
-                "recall_scene": "当叶子提到清晨安排时",
-            }),
-        )
-
-    def test_recall_embedding_failure_returns_503_without_leaking_provider_error(self):
-        from gateway.memory_request_api import submit_memory_request
-
-        request = self._request()
-        with (
-            patch.object(cfg, "MEMORY_PLUGIN_TOKEN", "plugin-token"),
-            patch(
-                "gateway.memory_request_api.create_memory_request",
-                side_effect=MemoryRequestError(
-                    "recall_embedding_failed",
-                    "recall scene embedding failed: RuntimeError",
-                    503,
-                ),
-            ) as create,
-        ):
-            response = asyncio.run(submit_memory_request(request))
-
-        self.assertEqual(response.status_code, 503)
-        body = json.loads(response.body)
-        self.assertEqual(body["error_code"], "recall_embedding_failed")
-        # 提供方异常消息只保留异常类型，不得泄露 Token 或正文。
-        self.assertNotIn("super-secret-provider-token", body["error"])
-        create.assert_called_once()
 
 
 if __name__ == "__main__":

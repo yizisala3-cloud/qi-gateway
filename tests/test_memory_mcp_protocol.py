@@ -4,11 +4,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from itertools import count
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from starlette.applications import Starlette
-from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 from gateway.config import cfg
@@ -76,7 +76,36 @@ def _tool_call(kind: str, content: str, reason: str) -> tuple[str, dict]:
 
 
 class MCPProtocolTests(unittest.TestCase):
+    def test_status_requires_mcp_token_and_assistant_id(self):
+        from gateway import main
+
+        client = TestClient(main.app)
+        headers = {"Authorization": "Bearer gateway-secret"}
+        upstream = SimpleNamespace(base_url="https://fixture.invalid/v1", model="fixture-model")
+        with (
+            patch.object(cfg, "GATEWAY_TOKEN", "gateway-secret"),
+            patch.object(main.db, "get_client_status", return_value={"elevated_active": False}),
+            patch.object(main.model_config, "resolve", return_value=upstream),
+            patch.object(main, "_rumination_configured", return_value=False),
+        ):
+            for token, assistant_id, expected in (
+                ("mcp-secret", "", False),
+                ("mcp-secret", " \t", False),
+                (" \t", "server-assistant", False),
+                (" mcp-secret ", " server-assistant ", True),
+            ):
+                with (
+                    self.subTest(token=token, assistant_id=assistant_id),
+                    patch.object(cfg, "MCP_MEMORY_TOKEN", token),
+                    patch.object(cfg, "MEMORY_ASSISTANT_ID", assistant_id),
+                ):
+                    response = client.get("/status", headers=headers)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIs(response.json()["memory_mcp_configured"], expected)
+
     def test_real_streamable_http_tools_call_contract(self):
+        from gateway.main import app as gateway_app
+
         calls: list[dict] = []
 
         def fake_create(payload, _idempotency_key, **trusted):
@@ -115,7 +144,7 @@ class MCPProtocolTests(unittest.TestCase):
                 yield
 
         app = Starlette(
-            routes=[Mount("/", app=memory_mcp_module.memory_mcp_http_app)],
+            routes=gateway_app.routes,
             lifespan=lifespan,
         )
         good_headers = {
@@ -139,7 +168,6 @@ class MCPProtocolTests(unittest.TestCase):
 
         with (
             patch.object(cfg, "MCP_MEMORY_TOKEN", "protocol-secret"),
-            patch.object(cfg, "MEMORY_PLUGIN_TOKEN", "legacy-secret"),
             patch.object(cfg, "GATEWAY_TOKEN", "gateway-secret"),
             patch.object(cfg, "MEMORY_ASSISTANT_ID", "server-assistant"),
             patch.object(memory_mcp_module, "create_memory_request", side_effect=fake_create),
@@ -160,6 +188,17 @@ class MCPProtocolTests(unittest.TestCase):
                 )
                 self.assertEqual(wrong.status_code, 401)
                 self.assertNotIn("protocol-secret", missing.text + wrong.text)
+
+                for path in (
+                    "/v1/memory-requests",
+                    "/v1/memory-requests/reviewable",
+                    "/v1/memory-requests/10/review",
+                ):
+                    with self.subTest(retired_path=path):
+                        retired = client.post(
+                            path, headers={"Authorization": "Bearer legacy-secret"}, json={},
+                        )
+                        self.assertEqual(retired.status_code, 404)
 
                 initialized = rpc(client, "initialize", {
                     "protocolVersion": "2025-11-25",
@@ -190,7 +229,6 @@ class MCPProtocolTests(unittest.TestCase):
                     self.assertEqual(calls[-1]["payload"]["continuity_type"], kind)
                     self.assertNotIn("assistant_id", calls[-1]["payload"])
                     self.assertEqual(calls[-1]["assistant_id"], "server-assistant")
-                    self.assertEqual(calls[-1]["source"], "mcp_memory")
                     # Client-injected generic payload fields must be ignored.
                     self.assertNotIn("injected", calls[-1]["payload"]["continuity_data"])
                     if kind == "interaction_rule":
