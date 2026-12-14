@@ -54,8 +54,37 @@ def _fetch_occurrence(client, occurrence_id: int) -> dict[str, Any] | None:
 def _task_map(client, task_ids: set[int]) -> dict[int, dict[str, Any]]:
     if not task_ids:
         return {}
-    rows = _rows(client, "planning_task", lambda q: q.in_("id", sorted(task_ids)))
+    rows = _rows_by_ids(client, "planning_task", task_ids)
     return {row["id"]: row for row in rows}
+
+
+def _paged_rows(client, table, query_fn=None, *, fields="*", page_size=500):
+    """Read a complete ID-ordered result, even with a smaller server row cap."""
+    rows, after_id = [], 0
+    while True:
+        query = client.table(table).select(fields)
+        if query_fn:
+            query = query_fn(query)
+        batch = query.gte("id", after_id + 1).order("id").limit(page_size).execute().data or []
+        if not batch:
+            return rows
+        next_id = max(row["id"] for row in batch)
+        if next_id <= after_id:
+            raise RuntimeError("planning pagination did not advance")
+        rows.extend(batch)
+        after_id = next_id
+
+
+def _rows_by_ids(client, table, identifiers, *, fields="*", query_fn=None):
+    rows = []
+    identifiers = sorted(set(identifiers))
+    for offset in range(0, len(identifiers), 200):
+        batch = identifiers[offset:offset + 200]
+        def scoped(query):
+            query = query.in_("id", batch)
+            return query_fn(query) if query_fn else query
+        rows.extend(_paged_rows(client, table, scoped, fields=fields))
+    return rows
 
 
 def _discard_task_atomically(client, task_id: int, now: datetime,

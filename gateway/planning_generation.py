@@ -972,6 +972,45 @@ def _settled_daily_tasks(client, tasks, cycle, daily_enabled):
     return settled
 
 
+def _settled_once_tasks(client, tasks, cycle):
+    """Skip stable one-off rounds, including closed rounds, without retrying INSERT."""
+    candidates = [task for task in tasks if task.get("refresh_mode") == "none"
+                  and task.get("task_type") in ("once", "idle")]
+    if not candidates:
+        return set()
+    grouped = {}
+    try:
+        task_ids = [task["id"] for task in candidates]
+        for offset in range(0, len(task_ids), 200):
+            batch = task_ids[offset:offset + 200]
+            rows = runtime._paged_rows(
+                client, "planning_occurrence",
+                lambda q: q.in_("task_id", batch).eq("round_key", "once"),
+                fields="id,task_id,phase,phase_group,status,display_cycle_date",
+            )
+            for row in rows:
+                grouped.setdefault(row["task_id"], []).append(row)
+    except Exception:
+        log.warning("planning 单次轮次预读取失败，继续逐任务检查", exc_info=True)
+        return set()
+    settled = set()
+    for task in candidates:
+        rows = grouped.get(task["id"], [])
+        phases = {"start", "end"} if task.get("is_hollow") else {None}
+        if len(rows) != len(phases) or {row.get("phase") for row in rows} != phases:
+            continue
+        if task.get("is_hollow") and any(
+            row.get("phase_group") != round_phase_group(task["id"], "once") for row in rows
+        ):
+            continue
+        if any(row["status"] in common.OPEN_STATUSES and (
+            not row.get("display_cycle_date") or row["display_cycle_date"] < cycle.key.isoformat()
+        ) for row in rows):
+            continue  # Carryover still runs through the original guarded writes.
+        settled.add(task["id"])
+    return settled
+
+
 def generate_due(now: datetime | None = None) -> dict[str, Any]:
     """Generate stable rounds from their own refresh model, never legacy cursors.
 
@@ -989,8 +1028,9 @@ def generate_due(now: datetime | None = None) -> dict[str, Any]:
     today = cycle.key
     daily_enabled = context.daily_refresh_enabled
     client = runtime._require_client()
-    tasks = runtime._rows(client, "planning_task", lambda q: q.eq("is_active", True))
+    tasks = runtime._paged_rows(client, "planning_task", lambda q: q.eq("is_active", True))
     settled = _settled_daily_tasks(client, tasks, cycle, daily_enabled)
+    settled.update(_settled_once_tasks(client, tasks, cycle))
     created = 0
     timed_out = 0
     errors: list[dict[str, Any]] = []

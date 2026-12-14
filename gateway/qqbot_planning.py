@@ -240,9 +240,16 @@ class PlanningAssistant:
         self.next_scan = now + 10
         if not (await self.runtime.db_call(runtime.store.owns,runtime.owner, now)):
             return
-        board = await asyncio.to_thread(planning.today_board)
-        rows = {r['id']: r for key in ('progress', 'attention') for r in board[key]}
+        # The reminder scanner only needs current-day rows plus timeout rows
+        # that can fire during this scan window. Avoid transferring the full
+        # timeout history on every 10-second poll.
         preferences = (await self.runtime.db_call(lambda: self.preferences.all()))
+        followups = await self.runtime.db_call(self.get, 'followups', {})
+        task_ids = {task_id for task_id, pref in preferences.items() if pref.get('start') or pref.get('end')}
+        occurrence_ids = {event['occurrence_id'] for event in followups.values() if event['expires'] > now}
+        board = await asyncio.to_thread(
+            planning.reminder_board, now, task_ids=task_ids, occurrence_ids=occurrence_ids)
+        rows = {r['id']: r for key in ('progress', 'attention') for r in board[key]}
         candidates = [event for row in rows.values() for event in due_events(row, preferences.get(row['task_id'], {}), now)]
         candidates.extend((await self.runtime.db_call(self._due_followups,rows,now)))
         generated = False

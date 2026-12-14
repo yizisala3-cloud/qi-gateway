@@ -5,6 +5,7 @@ from postgrest import SyncPostgrestClient
 from postgrest.utils import SyncClient
 from supabase import Client
 from supabase.lib.client_options import DEFAULT_POSTGREST_CLIENT_TIMEOUT
+from .supabase_usage import ObservedSyncClient
 
 
 class _PostgrestHTTP11Client(SyncPostgrestClient):
@@ -18,7 +19,7 @@ class _PostgrestHTTP11Client(SyncPostgrestClient):
     ) -> SyncClient:
         # PostgREST 1.0.2 enables HTTP/2 by default. Its shared sync connection can
         # hit the header-encoding race in https://github.com/encode/httpx/issues/3566.
-        return SyncClient(
+        return ObservedSyncClient(
             base_url=base_url,
             headers=headers,
             timeout=timeout,

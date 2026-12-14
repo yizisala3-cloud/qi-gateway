@@ -1,5 +1,7 @@
 """Supabase 读写封装。"""
 import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -10,6 +12,9 @@ log = logging.getLogger("gateway.db")
 _client = None
 _client_mode = "uninitialized"
 _client_error = ""
+_client_retry_at = 0.0
+_CLIENT_RETRY_SECONDS = 30.0
+_client_init_lock = threading.Lock()
 
 
 def _key_candidates() -> list[tuple[str, str]]:
@@ -34,18 +39,29 @@ def _probe_client(client) -> None:
 
 
 def get_client():
+    if _client is not None:
+        return _client
+    # Concurrent request and background workers share one probe/cooldown.
+    with _client_init_lock:
+        return _initialize_client()
+
+
+def _initialize_client():
     """延迟初始化服务端 Supabase 客户端。
 
     Elevated keys are probed first. Before RLS is enabled, an invalid elevated key
     safely falls back to the existing SUPABASE_KEY so automatic storage keeps working.
     """
-    global _client, _client_mode, _client_error
+    global _client, _client_mode, _client_error, _client_retry_at
     if _client is not None:
         return _client
+    if time.monotonic() < _client_retry_at:
+        return None
 
     if not cfg.SUPABASE_URL:
         _client_mode = "unavailable"
         _client_error = "SUPABASE_URL is missing"
+        _client_retry_at = time.monotonic() + _CLIENT_RETRY_SECONDS
         log.warning("Supabase 未配置，跳过数据库功能")
         return None
 
@@ -53,6 +69,7 @@ def get_client():
     if not candidates:
         _client_mode = "unavailable"
         _client_error = "no Supabase server key is configured"
+        _client_retry_at = time.monotonic() + _CLIENT_RETRY_SECONDS
         log.warning("Supabase 未配置，跳过数据库功能")
         return None
 
@@ -61,6 +78,7 @@ def get_client():
     except Exception as exc:
         _client_mode = "unavailable"
         _client_error = type(exc).__name__
+        _client_retry_at = time.monotonic() + _CLIENT_RETRY_SECONDS
         log.error("Supabase SDK 导入失败: %s", exc)
         return None
 
@@ -72,6 +90,7 @@ def get_client():
             _client = candidate
             _client_mode = mode
             _client_error = ""
+            _client_retry_at = 0.0
             log.info("Supabase 服务端客户端初始化成功（key_mode=%s）", mode)
             return _client
         except Exception as exc:
@@ -80,6 +99,7 @@ def get_client():
 
     _client_mode = "unavailable"
     _client_error = ", ".join(failures)
+    _client_retry_at = time.monotonic() + _CLIENT_RETRY_SECONDS
     log.error("所有 Supabase key 均不可用（%s）", _client_error)
     return None
 

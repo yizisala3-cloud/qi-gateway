@@ -6,6 +6,7 @@ the owning module's runtime or helper seam: these compatibility aliases do not
 forward attribute replacement into another module's function globals."""
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import threading
@@ -248,25 +249,90 @@ get_client = runtime.get_client
 # ── 当天 / 全部列表 ───────────────────────────────────────────────
 
 _board_read_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="planning-board")
+_board_now: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "planning_board_now", default=None,
+)
+_board_include_timeout_history: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "planning_board_include_timeout_history", default=True,
+)
+_board_reminder_scope = contextvars.ContextVar("planning_reminder_scope", default=None)
 
 
-def today_board(now: datetime | None = None) -> dict[str, Any]:
+def today_board(
+    now: datetime | None = None,
+    *,
+    include_timeout_history: bool | None = None,
+) -> dict[str, Any]:
     """当前待办三分区（进度中 / 待处理 / 已完成）+ 重算等待状态。"""
-    now = now or runtime._now()
-    context = cycles.PlanningRequestContext(now, include_recompute=True)
+    now = now or _board_now.get() or runtime._now()
+    if include_timeout_history is None:
+        include_timeout_history = _board_include_timeout_history.get()
+    context = cycles.PlanningRequestContext(now, include_recompute=include_timeout_history)
     cycle = context.cycle
     today = cycle.key
     client = runtime._require_client()
+    scope = _board_reminder_scope.get()
+    from .planning_reads import attention_timeouts, reminder_rows
+    task_ids = scope[0] if scope is not None else None
     # Independent reads share the request's already resolved cycle/settings.
-    today_read = _board_read_pool.submit(
-        runtime._rows, client, "planning_occurrence",
-        lambda q: q.eq("display_cycle_date", today.isoformat()))
-    timeout_read = _board_read_pool.submit(
-        runtime._rows, client, "planning_occurrence", lambda q: q.eq("status", "timeout"))
-    state_read = _board_read_pool.submit(recompute.get_recompute_state, now, context=context)
+    if include_timeout_history:
+        today_query = lambda q: q.eq("display_cycle_date", today.isoformat())
+    else:
+        # Completed current-day rows cannot produce a reminder. Keep the QQ
+        # polling payload focused on open and timeout occurrences.
+        reminder_statuses = sorted(set(common.OPEN_STATUSES) | {"timeout"})
+        today_query = lambda q: (
+            q.eq("display_cycle_date", today.isoformat())
+            .in_("status", reminder_statuses)
+        )
+    today_read = (
+        _board_read_pool.submit(runtime._paged_rows, client, "planning_occurrence", today_query)
+        if include_timeout_history else
+        _board_read_pool.submit(reminder_rows, client, today_query, task_ids)
+    )
+    if include_timeout_history:
+        timeout_read = _board_read_pool.submit(attention_timeouts, client)
+    else:
+        # QQ reminders only need timeout rows whose end/deadline can produce an
+        # event during the current polling window. Reading every historical
+        # timeout row once per scan made the 10-second reminder loop a large and
+        # repeated Supabase egress source as the occurrence table grew.
+        lower = common._iso(now - timedelta(seconds=60))
+        upper = common._iso(now + timedelta(seconds=360))
+        timeout_query = lambda q: (
+            q.eq("status", "timeout")
+            .not_.is_("round_key", "null")
+            .or_(
+                f"and(est_end.gte.{lower},est_end.lte.{upper}),"
+                f"and(window_end_at.gte.{lower},window_end_at.lte.{upper})"
+            )
+        )
+        timeout_read = _board_read_pool.submit(
+            reminder_rows, client, timeout_query, task_ids)
+    state_read = (
+        _board_read_pool.submit(recompute.get_recompute_state, now, context=context)
+        if include_timeout_history else None
+    )
     today_rows = today_read.result()
-    timeout_rows = [row for row in timeout_read.result() if row.get("round_key")]
-    recompute_state = state_read.result()
+    if include_timeout_history:
+        timeout_rows, superseded_ids = timeout_read.result()
+    else:
+        timeout_rows, superseded_ids = timeout_read.result(), []
+    timeout_rows = [row for row in timeout_rows if row.get("round_key")]
+    if scope is not None and scope[1]:
+        followups = runtime._rows_by_ids(
+            client, "planning_occurrence", scope[1],
+            query_fn=lambda q: q.in_("status", sorted(common.OPEN_STATUSES)),
+        )
+        today_rows = list({row["id"]: row for row in today_rows + followups}.values())
+    recompute_state = state_read.result() if state_read is not None else {
+        "pending": False,
+        "enabled": False,
+        "requested_at": None,
+        "request_token": None,
+        "reason": None,
+        "wait_minutes": None,
+    }
     merged: dict[int, dict[str, Any]] = {row["id"]: row for row in today_rows + timeout_rows}
     tasks = runtime._task_map(client, {row["task_id"] for row in merged.values()})
 
@@ -306,7 +372,8 @@ def today_board(now: datetime | None = None) -> dict[str, Any]:
     # 与 recompute_today 的排程语义完全同源。
     open_rows = [row for row in today_rows if row["status"] in common.OPEN_STATUSES]
     conflicts = (
-        scheduler.compute_schedule(open_rows, tasks, now).conflicts if open_rows else []
+        scheduler.compute_schedule(open_rows, tasks, now).conflicts
+        if include_timeout_history and open_rows else []
     )
 
     return {
@@ -318,9 +385,32 @@ def today_board(now: datetime | None = None) -> dict[str, Any]:
         "conflicts": conflicts,
         "progress": progress,
         "attention": attention,
-        "superseded_ids": [row["id"] for row in merged.values() if row.get("superseded_at")],
+        "superseded_ids": sorted(set(superseded_ids) | {
+            row["id"] for row in merged.values() if row.get("superseded_at")}),
         "done": done,
     }
+
+
+def reminder_board(now: datetime | float | None = None, *, task_ids=None, occurrence_ids=()) -> dict[str, Any]:
+    """Return the board view needed by the QQ reminder scanner.
+
+    Keep the public ``today_board()`` call shape intact for existing callers and
+    test adapters while allowing the scanner to narrow historical timeout reads.
+    """
+    if isinstance(now, (int, float)):
+        now = datetime.fromtimestamp(now, timezone.utc)
+    scope = None if task_ids is None else (frozenset(task_ids), frozenset(occurrence_ids))
+    if scope == (frozenset(), frozenset()):
+        return {"progress": [], "attention": [], "done": [], "superseded_ids": []}
+    scope_token = _board_reminder_scope.set(scope)
+    now_token = _board_now.set(now)
+    history_token = _board_include_timeout_history.set(False)
+    try:
+        return today_board()
+    finally:
+        _board_include_timeout_history.reset(history_token)
+        _board_now.reset(now_token)
+        _board_reminder_scope.reset(scope_token)
 
 
 def list_occurrences(
@@ -457,8 +547,9 @@ def run_maintenance(now: datetime | None = None) -> dict[str, Any]:
             log.exception("planning 超时打标失败: %s", type(exc).__name__)
             results["timeouts"] = {"error": type(exc).__name__}
         try:
-            enabled, wait = recompute._auto_recompute_config(now)
-            state = recompute.get_recompute_state(now)
+            context = cycles.PlanningRequestContext(now, include_recompute=True)
+            enabled, wait = recompute._auto_recompute_config(now, context)
+            state = recompute.get_recompute_state(now, context=context)
             requested_at = state.get("requested_at")
             request_token = state.get("request_token")
             if enabled and requested_at and (now - common._parse_dt(requested_at, "requested_at")) >= wait:
